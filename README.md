@@ -13,8 +13,13 @@ policies from observed use, and produces reviewable findings and
 reports. The monitored IAM account is only ever read; Sentinel-NHI does
 not remediate or change monitored permissions.
 
-> **Status, honestly:** ≈71% SRS feature coverage; the stable
-> demonstration scope is ≈30% (a selected subset, not the total).
+> **Status, honestly:** ≈83% SRS code-feature coverage (21.5/26,
+> recomputed 2026-12-22 on the same 0–1 per-requirement proxy as the
+> original ≈71% estimate; twelve requirements remain capped at 0.75
+> because their acceptance gates are unmet, and the anomaly module
+> is experimental); the stable demonstration scope is ≈30% (a
+> selected subset, not the total). Local test suite: 168/168 pytest
+> (no AWS calls).
 > M3/M4/M9 are locally verified. On 2026-12-22, M1/M2/M5 were
 > live-verified in our own AWS lab account (ap-southeast-2): discovery
 > collected 18 identities with status complete and 0 errors, T1/T2/T3
@@ -32,9 +37,19 @@ not remediate or change monitored permissions.
 > PendingDeletion for the 7-day minimum.
 > The policy engine matched AWS IAM Policy Simulator decisions on
 > 2,895/2,895 requests across 85 configurations (0 wrong allows,
-> 0 conditional, 0 oracle errors). Live scope is one lab account:
-> no OIDC providers existed there, so the T5 live path is unexercised,
-> and this is not a production or auto-remediation claim. M7 risk
+> 0 conditional, 0 oracle errors). A T5 OIDC fixture was then
+> live-verified the same day (GitHub Actions provider + federated
+> role, discovery complete at 20 identities), the scheduled-refresh
+> runner completed two live cycles, and the cross-account audit-role
+> flow was verified same-account (wrong External ID denied, correct
+> one assumed, discovery under the read-only role complete). Live
+> scope is one lab account, and this is not a production or
+> auto-remediation claim. Still open, plainly: no scheduler host is
+> deployed running the ≤15-minute cycle continuously, the Docker
+> image below is packaged but not yet built, webhook alert delivery
+> is locally tested but not yet verified against a live receiver,
+> and participant usability testing is owed (accessibility so far
+> is a code-side pass). M7 risk
 > bands are presented bounds-first because point bands flip near
 > thresholds under weight sensitivity (FR-20 target still missed);
 > M8 anomaly detection is experimental. Synthetic demo data is always
@@ -287,7 +302,7 @@ read-only AWS collection.
 
 | Module | Responsibility | State |
 |---|---|---|
-| M1 Discovery | IAM roles/users, OIDC providers, Lambda/ECS/EC2 bindings, schedules, policy collection | Live-verified in lab account (18 identities, complete, 0 errors; T5 unexercised — no OIDC providers present) |
+| M1 Discovery | IAM roles/users, OIDC providers, Lambda/ECS/EC2 bindings, schedules, policy collection | Live-verified in lab account (18 identities, complete, 0 errors; T5 OIDC fixture then live-verified, 20 identities complete) |
 | M2 Activity | CloudTrail normalization, attribution, S3 trail + event-history import, per-identity activity-coverage windows | Live-verified in lab account (history import 50/50 accepted; shared-role CloudTrail match 2/2); coverage writer locally tested, live accumulation not yet run |
 | M3 Effective permissions | Local policy evaluation engine (identity + boundary + bucket/resource policy) | Locally verified |
 | M4 Drift & baselines | Approved baselines, semantic drift comparison, review workflow | Locally verified + live drift demo (added `s3:PutObject` detected `access_added`, reverted clean) |
@@ -295,7 +310,7 @@ read-only AWS collection.
 | M6 Candidate policies | Subtractive least-privilege drafts gated on observation coverage (S3, DynamoDB, SQS, SNS, Lambda invoke, KMS, Secrets Manager read; exact resources only) | Replay live-verified: S3 20/20 pairs + SQS/SNS/Secrets/Lambda/KMS 25/25 pairs across two runs on shadow workloads (KMS key PendingDeletion 7-day after cleanup); drafts still human-reviewed |
 | M7 Risk scoring | Six-factor model, exact bounds, bounds-first band presentation | Implemented; band-stability defect mitigated by presentation, target still missed |
 | M8 Anomaly | Experimental anomaly evaluation, gated off by default | Experimental |
-| M9 Review & reports | Findings, suppression, webhook alerts, CSV/PDF reports, audit report bundle export (PDF+CSV+hash manifest) | Locally verified |
+| M9 Review & reports | Findings, suppression, webhook alerts, CSV/PDF reports, audit report bundle export (PDF+CSV+hash manifest) | Locally verified (webhook delivery queue fake-transport tested; live receiver delivery unverified) |
 
 Identity types: T1 Lambda role, T2 ECS task role, T3 EC2 role,
 T4 IAM user with access keys and no console access, T5 OIDC-federated

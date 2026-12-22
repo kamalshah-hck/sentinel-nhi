@@ -246,7 +246,8 @@ def _honesty_notes(origin, snapshot, scan, identity_counts, findings_store_prese
         "findings, so findings reflect the last dashboard/scheduler refresh.",
         "Account IDs are masked to ****last4 throughout the bundle; the "
         "full account ID is deliberately not recorded.",
-        "Sentinel-NHI covers ≈71% of its SRS feature scope (the stable "
+        "Sentinel-NHI covers ≈83% of its SRS code-feature scope "
+        "(21.5/26, recomputed 2026-12-22; the stable "
         "demonstration scope is ≈30%, a selected subset, not the total); "
         "it is not a production or auto-remediation claim. SCPs/RCPs and "
         "session policies are outside the effective-permission set unless "
