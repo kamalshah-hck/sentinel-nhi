@@ -11,7 +11,7 @@ PAGES = {
     "/workspace/least-privilege": ("least-privilege", "Least privilege", "Least-privilege advisor"),
     "/workspace/risk": ("risk", "Risk", "Risk scoring"),
     "/workspace/anomalies": ("anomalies", "Anomalies", "Anomaly detection"),
-    "/workspace/administration": ("administration", "Admin", "Administration"),
+    "/workspace/administration": ("administration", "Administration", "Administration"),
 }
 
 
