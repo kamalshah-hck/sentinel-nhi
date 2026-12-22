@@ -5,6 +5,7 @@ import json
 import boto3
 from botocore.config import Config
 
+from sentinel_nhi import paths
 from sentinel_nhi.discovery import SNAPSHOT, scan
 from sentinel_nhi.policies import policy_record
 from sentinel_nhi.lab.seed_lab import FIXTURES, REGION, project
@@ -27,7 +28,7 @@ def fixture_policy():
 def main():
     require_live_confirmation(mutating=True, module="sentinel_nhi.lab.seed_policies")
     PROJECT = project()
-    session = boto3.Session(profile_name="sentinel-nhi", region_name=REGION)
+    session = boto3.Session(profile_name=paths.profile(), region_name=REGION)
     config = Config(retries={"mode": "standard", "total_max_attempts": 3}, connect_timeout=5, read_timeout=20)
     if session.client("sts", config=config).get_caller_identity()["Account"] != PROJECT:
         raise RuntimeError("Wrong project; no policies changed")

@@ -5,6 +5,7 @@ import json
 
 from botocore.exceptions import ClientError
 
+from sentinel_nhi import paths
 from sentinel_nhi.lab.check_shared_lambda_role import PRIMARY, save_json
 from sentinel_nhi.discovery import SNAPSHOT
 from sentinel_nhi.lab.seed_lab import REGION, project
@@ -122,7 +123,7 @@ def main():
     else:
         configure_bucket(s3)
         configure_trail(cloudtrail)
-        state = {"project_id": PROJECT, "region": REGION, "profile": "sentinel-nhi", "bucket": BUCKET,
+        state = {"project_id": PROJECT, "region": REGION, "profile": paths.profile() or paths.AMBIENT_PROFILE, "bucket": BUCKET,
                  "trail_arn": TRAIL_ARN, "prefix": LOG_PREFIX, "retention_days": RETENTION_DAYS,
                  "interval_minutes": 15, "coverage": "Selected-Region management events",
                  "data_events_enabled": False}

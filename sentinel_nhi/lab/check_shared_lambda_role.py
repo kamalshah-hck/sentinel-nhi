@@ -3,6 +3,7 @@
 import argparse
 import json
 
+from sentinel_nhi import paths
 from sentinel_nhi.activity import DATABASE, import_history
 from sentinel_nhi.discovery import SNAPSHOT, scan
 from sentinel_nhi.lab.seed_lambda_probe import ensure_function, invoke_probe, lab_session
@@ -76,7 +77,7 @@ def verify_events():
     if report["status"] != "verified":
         raise RuntimeError("Complete the binding test before checking its activity.")
     before = json.loads(SNAPSHOT.with_name("lambda-shared-role-before.json").read_text(encoding="utf-8"))
-    import_history("sentinel-nhi", 1, 100, before, DATABASE, "GetCallerIdentity")
+    import_history(paths.profile() or paths.AMBIENT_PROFILE, 1, 100, before, DATABASE, "GetCallerIdentity")
     report["cloudtrail_matches"] = [
         match for invocation in report["invocations"] if (match := correlate(invocation, before, DATABASE))
     ]

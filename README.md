@@ -64,10 +64,17 @@ To create the demo admin non-interactively, set
 |---|---|---|
 | `SENTINEL_NHI_DATA` | Data directory (inventory, SQLite stores, evidence) | `<project>/data` |
 | `SENTINEL_NHI_PROJECT_ID` | Expected 12-digit AWS account ID for live entry points; required before any live run | — (no default) |
-| `SENTINEL_NHI_PROFILE` | AWS CLI profile for live discovery | `sentinel-nhi` |
+| `SENTINEL_NHI_PROFILE` | AWS CLI profile for live discovery; `none` = ambient credentials (CloudShell, EC2/ECS task role, assumed audit role) | `sentinel-nhi` |
 | `SENTINEL_NHI_REGION` | AWS region for live discovery | `ap-southeast-2` |
 | `SENTINEL_NHI_ENABLE_M8` | Enable experimental anomaly module | off |
 | `SENTINEL_NHI_LIVE_AWS` | Lab-harness live-AWS confirmation (`1`) | off |
+
+Ambient mode: in AWS CloudShell, on an EC2/ECS workload role, or after
+assuming a cross-account audit role there is no named local profile —
+set `SENTINEL_NHI_PROFILE=none` (or pass `--profile none`) and boto3
+resolves the ambient credential chain (`profile_name=None`). The STS
+account-match check still refuses to run against any account other
+than `SENTINEL_NHI_PROJECT_ID`.
 
 No account ID, credential or secret is hardcoded. The dashboard binds
 to localhost by default; session cookies are `Secure` only on HTTPS,
@@ -118,7 +125,7 @@ account:
 
 ```bash
 export SENTINEL_NHI_PROJECT_ID=<12-digit account id>
-export SENTINEL_NHI_PROFILE=sentinel-nhi
+export SENTINEL_NHI_PROFILE=sentinel-nhi   # or =none in CloudShell / assumed-role sessions
 .venv/bin/python -m sentinel_nhi.discovery
 ```
 

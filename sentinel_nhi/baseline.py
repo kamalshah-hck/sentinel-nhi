@@ -215,7 +215,7 @@ def main():
     parser.add_argument("--db", type=Path, default=DATABASE)
     commands = parser.add_subparsers(dest="command", required=True)
     refresh = commands.add_parser("refresh", help="Read a fresh AWS inventory and run drift checks")
-    refresh.add_argument("--profile", default="sentinel-nhi")
+    refresh.add_argument("--profile", default=None, help="AWS profile, or none for ambient credentials (default: SENTINEL_NHI_PROFILE or sentinel-nhi)")
     commands.add_parser("status", help="Show the current review and approval versions")
     inspect = commands.add_parser("review", help="Review the exact collected policy documents for one role")
     inspect.add_argument("--role-arn", required=True)

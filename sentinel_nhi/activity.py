@@ -13,6 +13,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
+from sentinel_nhi import paths
 from sentinel_nhi.discovery import SNAPSHOT
 from sentinel_nhi.drift_evidence import event_target
 
@@ -191,7 +192,7 @@ def import_log(path, inventory, db):
 
 def aws_session(profile, inventory):
     region, project = inventory["region"], inventory["project_id"]
-    session = boto3.Session(profile_name=profile, region_name=region)
+    session = boto3.Session(profile_name=paths.profile(profile), region_name=region)
     config = Config(retries={"mode": "standard", "total_max_attempts": 3}, connect_timeout=5, read_timeout=15)
     if session.client("sts", config=config).get_caller_identity()["Account"] != project:
         raise ValueError("AWS sign-in and saved inventory belong to different projects.")
@@ -293,12 +294,12 @@ def main():
     file_import = commands.add_parser("import-file")
     file_import.add_argument("file", type=Path)
     history = commands.add_parser("import-history")
-    history.add_argument("--profile", default="sentinel-nhi")
+    history.add_argument("--profile", default=None, help="AWS profile, or none for ambient credentials (default: SENTINEL_NHI_PROFILE or sentinel-nhi)")
     history.add_argument("--event-name")
     history.add_argument("--hours", type=int, default=24, choices=range(1, 169), metavar="1-168")
     history.add_argument("--limit", type=int, default=50, choices=range(1, 201), metavar="1-200")
     s3_import = commands.add_parser("import-s3")
-    s3_import.add_argument("--profile", default="sentinel-nhi")
+    s3_import.add_argument("--profile", default=None, help="AWS profile, or none for ambient credentials (default: SENTINEL_NHI_PROFILE or sentinel-nhi)")
     s3_import.add_argument("--bucket", required=True)
     s3_import.add_argument("--prefix", required=True)
     s3_import.add_argument("--limit", type=int, default=20, choices=range(1, 201), metavar="1-200")

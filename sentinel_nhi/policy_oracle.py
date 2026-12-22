@@ -246,7 +246,7 @@ def main():
     parser.add_argument("--manifest", type=Path, default=SNAPSHOT.with_name(MANIFEST_NAME))
     parser.add_argument("--output", type=Path)
     parser.add_argument("--inventory", type=Path, default=SNAPSHOT)
-    parser.add_argument("--profile", default="sentinel-nhi")
+    parser.add_argument("--profile", default=None, help="AWS profile, or none for ambient credentials (default: SENTINEL_NHI_PROFILE or sentinel-nhi)")
     args = parser.parse_args()
     try:
         if args.command == "freeze":

@@ -10,6 +10,7 @@ import re
 from pathlib import Path
 
 DEFAULT_PROFILE = "sentinel-nhi"
+AMBIENT_PROFILE = "none"  # SENTINEL_NHI_PROFILE=none -> ambient credential chain
 DEFAULT_REGION = "ap-southeast-2"
 
 
@@ -37,7 +38,19 @@ def project_id(explicit=None):
 
 
 def profile(explicit=None):
-    return explicit or os.environ.get("SENTINEL_NHI_PROFILE", "").strip() or DEFAULT_PROFILE
+    """AWS profile name, or None for the ambient credential chain.
+
+    Unset keeps the ``sentinel-nhi`` local-profile default (laptop use).
+    ``SENTINEL_NHI_PROFILE=none`` (or passing ``"none"`` explicitly, e.g.
+    ``--profile none`` or ``"profile": "none"`` in a config file) returns
+    None, so boto3 resolves credentials ambiently: CloudShell, an EC2 /
+    ECS task role, or an assumed cross-account audit role. The STS
+    account-match gate at every live entry point is unchanged.
+    """
+    value = (explicit or os.environ.get("SENTINEL_NHI_PROFILE", "")).strip()
+    if value.lower() == AMBIENT_PROFILE:
+        return None
+    return value or DEFAULT_PROFILE
 
 
 def region(explicit=None):

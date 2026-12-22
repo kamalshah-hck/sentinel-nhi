@@ -352,7 +352,7 @@ def save_inventory(path, result):
 def main():
     parser = argparse.ArgumentParser(description="Collect a read-only IAM inventory snapshot")
     parser.add_argument("--profile", default=None,
-                        help="AWS profile (default: SENTINEL_NHI_PROFILE or sentinel-nhi)")
+                        help="AWS profile, or none for ambient credentials e.g. CloudShell/assumed role (default: SENTINEL_NHI_PROFILE or sentinel-nhi)")
     parser.add_argument("--region", default=None,
                         help="AWS region (default: SENTINEL_NHI_REGION or ap-southeast-2)")
     parser.add_argument("--project-id", default=None,

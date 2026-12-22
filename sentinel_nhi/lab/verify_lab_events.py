@@ -4,6 +4,7 @@ from contextlib import closing
 import json
 import sqlite3
 
+from sentinel_nhi import paths
 from sentinel_nhi.activity import DATABASE, import_history
 from sentinel_nhi.lab.check_shared_lambda_role import save_json
 from sentinel_nhi.discovery import SNAPSHOT
@@ -19,7 +20,7 @@ def main():
         raise RuntimeError("Run the compute fixture before checking CloudTrail.")
     kind = verified[-1][1]["kind"]
     inventory = json.loads(SNAPSHOT.with_name(f"{kind}-lab-inventory.json").read_text(encoding="utf-8"))
-    import_history("sentinel-nhi", 1, 100, inventory, DATABASE, "GetCallerIdentity")
+    import_history(paths.profile() or paths.AMBIENT_PROFILE, 1, 100, inventory, DATABASE, "GetCallerIdentity")
     matched = 0
     with closing(sqlite3.connect(f"{DATABASE.resolve().as_uri()}?mode=ro", uri=True)) as db:
         for path, report in verified:
