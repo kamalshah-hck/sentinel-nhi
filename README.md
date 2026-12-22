@@ -22,8 +22,14 @@ not remediate or change monitored permissions.
 > 50/50 records, and a controlled drift demo (baseline approved, then
 > `s3:PutObject` added) was detected as `access_added` and reverted
 > clean. M6 candidate replay was live-verified the same day: 20/20
-> replay pairs passed on disposable shadow workloads, with the
-> candidate removing `s3:DeleteObject` and keeping `s3:GetObject`.
+> S3 replay pairs passed on disposable shadow workloads, with the
+> candidate removing `s3:DeleteObject` and keeping `s3:GetObject`;
+> the widened families then passed 25/25 pairs across two runs
+> (SQS/SNS/Secrets Manager/Lambda invoke 5/5 each, KMS 5/5 after a
+> harness tag-shape fix), with candidate removed-work denied
+> (AccessDenied / AccessDeniedException) and cleanup complete —
+> except the disposable KMS key, which AWS keeps disabled in
+> PendingDeletion for the 7-day minimum.
 > The policy engine matched AWS IAM Policy Simulator decisions on
 > 2,895/2,895 requests across 85 configurations (0 wrong allows,
 > 0 conditional, 0 oracle errors). Live scope is one lab account:
@@ -106,7 +112,7 @@ read-only AWS collection.
 | M3 Effective permissions | Local policy evaluation engine (identity + boundary + bucket/resource policy) | Locally verified |
 | M4 Drift & baselines | Approved baselines, semantic drift comparison, review workflow | Locally verified + live drift demo (added `s3:PutObject` detected `access_added`, reverted clean) |
 | M5 Bindings & lifecycle | Workload bindings, binding history, lifecycle classification | Live-verified bindings in lab account (shared role: 3 bindings before, 2 after cleanup); lifecycle partial |
-| M6 Candidate policies | Subtractive least-privilege drafts gated on observation coverage (S3, DynamoDB, SQS, SNS, Lambda invoke, KMS, Secrets Manager read; exact resources only) | Replay live-verified 20/20 pairs on shadow workloads (S3 fixture); SQS/SNS/KMS/Secrets/Lambda replay harness shipped, live run pending; drafts still human-reviewed |
+| M6 Candidate policies | Subtractive least-privilege drafts gated on observation coverage (S3, DynamoDB, SQS, SNS, Lambda invoke, KMS, Secrets Manager read; exact resources only) | Replay live-verified: S3 20/20 pairs + SQS/SNS/Secrets/Lambda/KMS 25/25 pairs across two runs on shadow workloads (KMS key PendingDeletion 7-day after cleanup); drafts still human-reviewed |
 | M7 Risk scoring | Six-factor model, exact bounds, bounds-first band presentation | Implemented; band-stability defect mitigated by presentation, target still missed |
 | M8 Anomaly | Experimental anomaly evaluation, gated off by default | Experimental |
 | M9 Review & reports | Findings, suppression, webhook alerts, CSV/PDF reports | Locally verified |
@@ -121,9 +127,13 @@ role.
   set unless supplied to the evaluator; organization controls are not
   collected.
 - Candidate policies are **drafts** for human review. Replay
-  validation passed 20/20 pairs against live shadow workloads in our
-  lab account (2026-12-22); that validates the replay mechanism on a
-  seeded fixture, not every future candidate in a client account.
+  validation passed 20/20 S3 pairs plus 25/25 pairs across two runs
+  for SQS/SNS/Secrets Manager/Lambda invoke/KMS against live shadow
+  workloads in our lab account (2026-12-22; first families run 20/25
+  with a KMS harness setup bug, fixed, KMS then 5/5; disposable KMS
+  key left disabled PendingDeletion for AWS's 7-day minimum); that
+  validates the replay mechanism on seeded fixtures, not every
+  future candidate in a client account.
 - Risk scores show bounds and possible bands when evidence is missing
   or the ±20% weight-sensitivity range crosses a band threshold; the
   FR-20 point-band stability target (≤10% changing band) is currently
