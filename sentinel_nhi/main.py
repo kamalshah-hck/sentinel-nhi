@@ -34,7 +34,31 @@ from sentinel_nhi.risk_lab import REPORT_NAME as RISK_REPORT_NAME, json_ready
 from sentinel_nhi.trail_monitor import CONFIG as TRAIL_CONFIG, current_status, read_json
 from sentinel_nhi.workspace_pages import PAGES, render_page
 
-app = FastAPI(title="Sentinel-NHI", version="0.1.0", docs_url=None, redoc_url=None, openapi_url=None)
+API_DESCRIPTION = (
+    "Effective permission drift analysis and least-privilege governance "
+    "for non-human identities (NHIs) in AWS: Lambda/ECS/EC2 execution "
+    "roles, legacy IAM access-key users, and OIDC-federated roles.\n\n"
+    "The monitored AWS account is only ever read — Sentinel-NHI does not "
+    "remediate or change monitored permissions; candidate policies are "
+    "drafts for human review. Reading this API never calls AWS: it "
+    "serves the saved local snapshot, findings, risk scores (presented "
+    "bounds-first) and reports. Synthetic demo data is always labelled "
+    "`synthetic_demo` and is never live evidence.\n\n"
+    "All endpoints except `/health` and the login flow require a local "
+    "dashboard session. The interactive docs and OpenAPI HTTP routes "
+    "are intentionally disabled; this metadata populates the generated "
+    "schema (`app.openapi()`) for tooling and any future opt-in."
+)
+
+app = FastAPI(
+    title="Sentinel-NHI",
+    summary="Read-only NHI permission-drift analysis and least-privilege governance for AWS",
+    description=API_DESCRIPTION,
+    version="0.1.0",
+    contact={"name": "Sentinel-NHI maintainers"},
+    license_info={"name": "All rights reserved — see LICENSE"},
+    docs_url=None, redoc_url=None, openapi_url=None,
+)
 app.include_router(router)
 app.middleware("http")(guard)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=paths.allowed_hosts())

@@ -1,5 +1,7 @@
 # Sentinel-NHI
 
+[![CI](https://github.com/kamalshah-hck/sentinel-nhi/actions/workflows/ci.yml/badge.svg)](https://github.com/kamalshah-hck/sentinel-nhi/actions/workflows/ci.yml)
+
 Effective permission drift analysis and least-privilege governance for
 non-human identities (NHIs) in AWS: Lambda/ECS/EC2 execution roles,
 legacy IAM access-key users, and OIDC-federated roles.
@@ -18,7 +20,7 @@ not remediate or change monitored permissions.
 > original ≈71% estimate; twelve requirements remain capped at 0.75
 > because their acceptance gates are unmet, and the anomaly module
 > is experimental); the stable demonstration scope is ≈30% (a
-> selected subset, not the total). Local test suite: 196/196 pytest
+> selected subset, not the total). Local test suite: 219/219 pytest
 > (no AWS calls).
 > M3/M4/M9 are locally verified. On 2026-12-22, M1/M2/M5 were
 > live-verified in our own AWS lab account (ap-southeast-2): discovery
@@ -84,12 +86,29 @@ the UI, API, findings evidence and report metadata.
 To create the demo admin non-interactively, set
 `SENTINEL_NHI_DEMO_ADMIN_PASSWORD` before seeding (local demo only).
 
+One-command check that the quickstart works on your machine (seeds
+the synthetic demo into a throwaway directory, boots the app
+in-process, verifies `/health` and the synthetic-labelled
+`/inventory`, prints `PASS`; zero AWS calls):
+
+```bash
+.venv/bin/python scripts/quickstart_smoke.py
+```
+
 ## Tests
 
 ```bash
 .venv/bin/pip install -r requirements-dev.txt
 .venv/bin/python -m pytest tests -q     # local only, no AWS calls
 ```
+
+CI (`.github/workflows/ci.yml`, on push and pull request, Python
+3.12) runs the same suite plus a compile check, the quickstart smoke
+script, and a secret/account-ID scrub that fails on AWS access-key
+patterns, private-key headers, or any 12-digit number other than the
+allowlisted fakes (`111111111111`, `222222222222`, `333333333333`,
+`000000000000`, `123456789012`). CI needs no cloud credentials: tests
+and smoke use synthetic data only.
 
 ## Configuration
 
@@ -300,9 +319,62 @@ Modular monolith: FastAPI + Pydantic, HTML/JS workspace pages,
 JSON/SQLite stores, optional PostgreSQL inventory archive, boto3 for
 read-only AWS collection.
 
+```mermaid
+flowchart LR
+    subgraph aws["Monitored AWS account (read-only)"]
+        IAM["IAM roles / users<br/>OIDC providers"]
+        WL["Lambda / ECS / EC2<br/>workload bindings"]
+        CT["CloudTrail"]
+    end
+
+    SCHED["Scheduler<br/>sentinel_nhi.scheduler<br/>(≤15-min refresh cycle)"]
+    DISC["M1 Discovery<br/>sentinel_nhi.discovery"]
+    ACT["M2 Activity<br/>sentinel_nhi.activity<br/>attribution + coverage windows"]
+    SNAP[("Inventory snapshot<br/>JSON / SQLite stores")]
+    ENGINE["M3 Effective permissions<br/>sentinel_nhi.engine"]
+    BASE["M4 Baselines & drift<br/>sentinel_nhi.baseline / drift"]
+    LIFE["M5 Bindings & lifecycle<br/>sentinel_nhi.lifecycle"]
+    CAND["M6 Candidate policies<br/>sentinel_nhi.recommendation<br/>(drafts, human-reviewed)"]
+    RISK["M7 Risk scoring<br/>sentinel_nhi.risk<br/>(bounds-first bands)"]
+    FIND["M9 Findings<br/>sentinel_nhi.findings"]
+    REPORT["Reports & audit bundle<br/>sentinel_nhi.reports / report_bundle<br/>(CSV / PDF + hash manifest)"]
+    HOOK["Webhook alerts<br/>sentinel_nhi.webhooks<br/>(queued, signed, retried)"]
+    API["Dashboard API + workspace pages<br/>sentinel_nhi.main / dashboard_api<br/>(local session auth)"]
+
+    SCHED -->|"each cycle"| DISC
+    SCHED -->|"each cycle"| ACT
+    IAM --> DISC
+    WL --> DISC
+    CT --> ACT
+    DISC --> SNAP
+    ACT --> SNAP
+    SNAP --> ENGINE
+    SNAP --> LIFE
+    ENGINE --> BASE
+    ACT --> BASE
+    ACT --> LIFE
+    BASE -->|"drift"| FIND
+    LIFE --> FIND
+    ENGINE --> RISK
+    LIFE --> RISK
+    ACT -->|"observed use"| CAND
+    ENGINE --> CAND
+    RISK --> FIND
+    FIND --> REPORT
+    FIND -->|"High / Critical"| HOOK
+    SNAP --> API
+    FIND --> API
+    RISK --> API
+    CAND --> API
+```
+
+The monitored account is only ever read; nothing in this flow
+remediates or changes monitored permissions. M8 anomaly detection is
+experimental and gated off by default, so it is not in the main flow.
+
 | Module | Responsibility | State |
 |---|---|---|
-| M1 Discovery | IAM roles/users, OIDC providers, Lambda/ECS/EC2 bindings, schedules, policy collection | Live-verified in lab account (18 identities, complete, 0 errors; T5 OIDC fixture then live-verified, 20 identities complete) |
+| M1 Discovery | IAM roles/users, OIDC providers, Lambda/ECS/EC2/EventBridge bindings with per-source coverage, multi-region scans, schedules, policy collection | Live-verified in lab account (18 identities, complete, 0 errors; T5 OIDC fixture then live-verified, 20 identities complete) |
 | M2 Activity | CloudTrail normalization, attribution, S3 trail + event-history import, per-identity activity-coverage windows | Live-verified in lab account (history import 50/50 accepted; shared-role CloudTrail match 2/2); coverage writer locally tested, live accumulation not yet run |
 | M3 Effective permissions | Local policy evaluation engine (identity + boundary + bucket/resource policy) | Locally verified |
 | M4 Drift & baselines | Approved baselines, semantic drift comparison, review workflow | Locally verified + live drift demo (added `s3:PutObject` detected `access_added`, reverted clean) |
@@ -355,6 +427,36 @@ export SENTINEL_NHI_PROFILE=sentinel-nhi   # or =none in CloudShell / assumed-ro
 
 Use a read-only IAM role/profile in the monitored account. Never put
 root credentials or access keys in code, chat or this repository.
+
+Binding evidence is collected per source with explicit coverage:
+Lambda functions, ECS clusters/services/running tasks/task
+definitions (`taskRoleArn`/`executionRoleArn`, service `roleArn`),
+EC2 instances resolved through IAM instance profiles, and
+EventBridge Scheduler schedules plus EventBridge rules/targets
+bound to the IAM role each schedule assumes (`Target.RoleArn`,
+rule `RoleArn`). Every source reports `collected`, `partial`
+(some data, errors recorded) or `unavailable` (listing failed,
+nothing usable) with per-sub-source detail in the snapshot
+(`*_binding_coverage`, `eventbridge_binding_coverage`,
+`binding_coverage` summary). A partial/unavailable source never
+proves a binding is absent, and lifecycle completeness gates on it.
+
+Multi-region scans collect IAM identities and instance profiles
+once globally, then regional bindings per Region, merged onto
+identities by ARN; one Region failing is reported in its coverage
+without aborting the others:
+
+```bash
+.venv/bin/python -m sentinel_nhi.discovery --regions ap-southeast-2,us-east-1
+```
+
+The snapshot keeps `region` as the primary Region and adds
+`regions`, `regional_coverage` and `pagination_by_region`; each
+regional binding is stamped with its `region`. Single-region
+snapshots keep their previous shape. Honestly: the binding-source
+and multi-region paths above are covered by fake-client tests
+(`tests/test_binding_coverage_multiregion.py`); they have not yet
+been live-verified against AWS.
 
 ### Activity coverage and definitive Orphan (FR-15)
 
