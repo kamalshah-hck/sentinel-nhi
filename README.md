@@ -15,12 +15,24 @@ not remediate or change monitored permissions.
 
 > **Status, honestly:** ≈71% SRS feature coverage; the stable
 > demonstration scope is ≈30% (a selected subset, not the total).
-> M3/M4/M9 are locally verified; M1/M2/M5 are implemented, with live
-> AWS verification in progress (not yet live-verified); M6 candidate replay validation
-> requires live AWS and has not been run; M7 risk bands are presented
-> bounds-first because point bands flip near thresholds under weight
-> sensitivity; M8 anomaly detection is experimental. Synthetic demo
-> data is always labelled `synthetic_demo` and is never live evidence.
+> M3/M4/M9 are locally verified. On 2026-12-22, M1/M2/M5 were
+> live-verified in our own AWS lab account (ap-southeast-2): discovery
+> collected 18 identities with status complete and 0 errors, T1/T2/T3
+> lab roles classified correctly, CloudTrail history import accepted
+> 50/50 records, and a controlled drift demo (baseline approved, then
+> `s3:PutObject` added) was detected as `access_added` and reverted
+> clean. M6 candidate replay was live-verified the same day: 20/20
+> replay pairs passed on disposable shadow workloads, with the
+> candidate removing `s3:DeleteObject` and keeping `s3:GetObject`.
+> The policy engine matched AWS IAM Policy Simulator decisions on
+> 2,895/2,895 requests across 85 configurations (0 wrong allows,
+> 0 conditional, 0 oracle errors). Live scope is one lab account:
+> no OIDC providers existed there, so the T5 live path is unexercised,
+> and this is not a production or auto-remediation claim. M7 risk
+> bands are presented bounds-first because point bands flip near
+> thresholds under weight sensitivity (FR-20 target still missed);
+> M8 anomaly detection is experimental. Synthetic demo data is always
+> labelled `synthetic_demo` and is never live evidence.
 
 ## Quickstart (synthetic demo, zero AWS)
 
@@ -89,12 +101,12 @@ read-only AWS collection.
 
 | Module | Responsibility | State |
 |---|---|---|
-| M1 Discovery | IAM roles/users, OIDC providers, Lambda/ECS/EC2 bindings, schedules, policy collection | Implemented, live-unverified |
-| M2 Activity | CloudTrail normalization, attribution, S3 trail + event-history import | Implemented/partial |
+| M1 Discovery | IAM roles/users, OIDC providers, Lambda/ECS/EC2 bindings, schedules, policy collection | Live-verified in lab account (18 identities, complete, 0 errors; T5 unexercised — no OIDC providers present) |
+| M2 Activity | CloudTrail normalization, attribution, S3 trail + event-history import | Live-verified in lab account (history import 50/50 accepted; shared-role CloudTrail match 2/2) |
 | M3 Effective permissions | Local policy evaluation engine (identity + boundary + bucket/resource policy) | Locally verified |
-| M4 Drift & baselines | Approved baselines, semantic drift comparison, review workflow | Locally verified |
-| M5 Bindings & lifecycle | Workload bindings, binding history, lifecycle classification | Implemented/partial |
-| M6 Candidate policies | Subtractive least-privilege drafts gated on observation coverage | Partial; replay needs live AWS |
+| M4 Drift & baselines | Approved baselines, semantic drift comparison, review workflow | Locally verified + live drift demo (added `s3:PutObject` detected `access_added`, reverted clean) |
+| M5 Bindings & lifecycle | Workload bindings, binding history, lifecycle classification | Live-verified bindings in lab account (shared role: 3 bindings before, 2 after cleanup); lifecycle partial |
+| M6 Candidate policies | Subtractive least-privilege drafts gated on observation coverage | Replay live-verified 20/20 pairs on shadow workloads; drafts still human-reviewed |
 | M7 Risk scoring | Six-factor model, exact bounds, bounds-first band presentation | Implemented; band-stability defect mitigated by presentation, target still missed |
 | M8 Anomaly | Experimental anomaly evaluation, gated off by default | Experimental |
 | M9 Review & reports | Findings, suppression, webhook alerts, CSV/PDF reports | Locally verified |
@@ -108,15 +120,19 @@ role.
 - SCPs, RCPs and session policies are outside the effective-permission
   set unless supplied to the evaluator; organization controls are not
   collected.
-- Candidate policies are **drafts** (`Unverified`) until replay
-  validation runs against live shadow workloads. Nothing here claims
-  replay validation.
+- Candidate policies are **drafts** for human review. Replay
+  validation passed 20/20 pairs against live shadow workloads in our
+  lab account (2026-12-22); that validates the replay mechanism on a
+  seeded fixture, not every future candidate in a client account.
 - Risk scores show bounds and possible bands when evidence is missing
   or the ±20% weight-sensitivity range crosses a band threshold; the
   FR-20 point-band stability target (≤10% changing band) is currently
   **missed** (25% worst scenario) and reported as such.
 - Synthetic fixtures prove local behaviour only. They are not AWS
   acceptance evidence.
+- Known issue: initial baseline approval fails when the auto-generated
+  probe set exceeds 100 permission requests; supply a curated
+  `--requests` file until the probe cap is fixed.
 
 ## Live AWS use (read-only product path)
 
