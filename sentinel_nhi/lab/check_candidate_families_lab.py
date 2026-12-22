@@ -24,6 +24,7 @@ from datetime import datetime, timedelta, timezone
 from io import BytesIO
 import json
 from pathlib import Path
+import re
 from time import sleep
 from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -75,7 +76,8 @@ class Cleanup:
             try:
                 fn(*args, **kwargs)
             except Exception as exc:  # noqa: BLE001 - cleanup must continue
-                self.errors.append({"step": label, "error": _error_code(exc)})
+                self.errors.append({"step": label, "error": _error_code(exc),
+                                    "message": _error_message(exc)})
         return {"completed": not self.errors, "errors": self.errors, "notes": self.notes}
 
 
@@ -83,6 +85,16 @@ def _error_code(exc):
     if isinstance(exc, ClientError):
         return exc.response["Error"]["Code"]
     return type(exc).__name__
+
+
+def _error_message(exc):
+    """Scrubbed, bounded exception message for diagnosis (no account IDs)."""
+    if isinstance(exc, ClientError):
+        message = exc.response["Error"].get("Message", "")
+    else:
+        message = str(exc)
+    message = re.sub(r"\b\d{12}\b", lambda m: "****" + m.group()[-4:], message)
+    return message[:500]
 
 
 def classify_setup_error(exc):
@@ -127,6 +139,11 @@ def _tag_list():
     return [{"Key": key, "Value": value} for key, value in TAGS.items()]
 
 
+def _kms_tag_list():
+    # KMS Tag shape is TagKey/TagValue, unlike IAM/SNS/SecretsManager Key/Value.
+    return [{"TagKey": key, "TagValue": value} for key, value in TAGS.items()]
+
+
 def _setup_sqs(session, config, cleanup, run):
     sqs = session.client("sqs", config=config)
     url = sqs.create_queue(QueueName=f"sentinelnhi-replay-sqs-{run}", tags=TAGS)["QueueUrl"]
@@ -149,7 +166,7 @@ def _setup_sns(session, config, cleanup, run):
 def _setup_kms(session, config, cleanup, run):
     kms = session.client("kms", config=config)
     key = kms.create_key(Description="Sentinel-NHI candidate replay fixture (disposable)",
-                         KeyUsage="ENCRYPT_DECRYPT", Tags=_tag_list())["KeyMetadata"]
+                         KeyUsage="ENCRYPT_DECRYPT", Tags=_kms_tag_list())["KeyMetadata"]
     key_id, arn = key["KeyId"], key["Arn"]
 
     def schedule_deletion():
@@ -277,6 +294,7 @@ def run_family(session, config, run, family, pairs, lab_role_arn):
                 SETUP[family](session, config, cleanup, run)
     except (BotoCoreError, ClientError) as exc:
         result.update(status=classify_setup_error(exc), setup_error=_error_code(exc),
+                      setup_error_message=_error_message(exc),
                       cleanup=cleanup.run())
         return result
     try:
@@ -316,7 +334,7 @@ def run_family(session, config, run, family, pairs, lab_role_arn):
     except Exception as exc:  # noqa: BLE001 - per-family isolation, recorded
         result.update(status=classify_setup_error(exc) if isinstance(
             exc, (BotoCoreError, ClientError)) else "failed",
-            run_error=_error_code(exc))
+            run_error=_error_code(exc), run_error_message=_error_message(exc))
     result["cleanup"] = cleanup.run()
     if result["status"] == "passed" and not result["cleanup"]["completed"]:
         result["status"] = "failed"

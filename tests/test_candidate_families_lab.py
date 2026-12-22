@@ -3,8 +3,10 @@
 import io
 import json
 
+import boto3
 import pytest
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, ParamValidationError
+from botocore.stub import Stubber
 
 from sentinel_nhi.lab import check_candidate_families_lab as harness
 from sentinel_nhi.lab import lambda_candidate_families as handler
@@ -59,7 +61,8 @@ def test_cleanup_reverse_order_and_error_capture():
     result = cleanup.run()
     assert order == ["c", "a"]
     assert result["completed"] is False
-    assert result["errors"] == [{"step": "boom", "error": "RuntimeError"}]
+    assert result["errors"] == [{"step": "boom", "error": "RuntimeError",
+                                 "message": "nope"}]
 
 
 class _Waiter:
@@ -159,6 +162,47 @@ def test_run_family_setup_denial_is_blocked_not_passed():
     assert result["status"] == "blocked"
     assert result["setup_error"] == "AccessDenied"
     assert result["pairs_passed"] == 0
+
+
+def test_kms_setup_params_pass_botocore_validation():
+    """Regression: KMS Tags need TagKey/TagValue (live ParamValidationError)."""
+    kms = boto3.client("kms", region_name="ap-southeast-2",
+                       aws_access_key_id="test", aws_secret_access_key="test")
+
+    class Session:
+        def client(self, name, config=None):
+            assert name == "kms"
+            return kms
+
+    arn = ARNS["kms"][0]
+    with Stubber(kms) as stub:
+        stub.add_response("create_key", {"KeyMetadata": {"KeyId": "abc", "Arn": arn}},
+                          {"Description": "Sentinel-NHI candidate replay fixture (disposable)",
+                           "KeyUsage": "ENCRYPT_DECRYPT",
+                           "Tags": [{"TagKey": k, "TagValue": v}
+                                    for k, v in harness.TAGS.items()]})
+        stub.add_response("create_alias", {},
+                          {"AliasName": "alias/sentinelnhi-replay-run1234567",
+                           "TargetKeyId": "abc"})
+        stub.add_response("encrypt", {"CiphertextBlob": b"cipher"},
+                          {"KeyId": "abc", "Plaintext": b"sentinel-nhi replay probe"})
+        cleanup = harness.Cleanup()
+        result = harness._setup_kms(Session(), None, cleanup, "run1234567")
+        stub.assert_no_pending_responses()
+    assert result[:4] == (arn, arn, arn, arn)
+    assert result[4]  # base64 ciphertext for the Decrypt replay case
+    assert [label for label, *_ in cleanup.steps] == [
+        "kms:disable+schedule_deletion", "kms:delete_alias"]
+
+
+def test_error_message_scrubs_account_ids():
+    exc = ParamValidationError(report="bad arn:aws:kms:ap-southeast-2:123456789012:key/x")
+    message = harness._error_message(exc)
+    assert "123456789012" not in message
+    assert "****9012" in message
+    denied = ClientError({"Error": {"Code": "AccessDenied",
+                                    "Message": "denied for 123456789012"}}, "CreateKey")
+    assert harness._error_message(denied) == "denied for ****9012"
 
 
 def test_main_refuses_without_confirmation(monkeypatch):
