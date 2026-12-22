@@ -2,26 +2,26 @@
   <h2 id="admin-title">Administration</h2>
   <details><summary>Workspace settings and audit</summary>
     <form id="settings-form" class="work-form">
-      <label>AWS project<input name="project_id" readonly></label><label>Region<input name="region" readonly></label>
-      <label>Scan stale after (minutes)<input type="number" name="stale_minutes" min="5" max="1440" required></label>
-      <label>Alert retry delay (seconds)<input type="number" name="retry_seconds" min="30" max="3600" required></label>
-      <label>Protected operations, comma-separated<input name="protected_operations" placeholder="s3:GetObject"></label>
-      <label>Trusted deployer role ARNs, comma-separated<input name="trusted_deployers"></label>
-      <label>Trusted AWS account IDs, comma-separated<input name="trusted_accounts"></label>
-      <label>HTTPS webhook<input name="webhook" type="url" maxlength="1500"></label>
-      <label class="check"><input name="activity_enabled" type="checkbox">Use saved CloudTrail evidence</label>
-      <label class="check"><input name="experimental_enabled" type="checkbox">Show experimental analysis</label>
-      <label>Reason<input name="reason" maxlength="500" required></label><button class="primary">Save settings</button>
-    </form><pre id="admin-audit">Loading audit…</pre>
+      <label for="administration-project_id">AWS project<input id="administration-project_id" name="project_id" readonly></label><label for="administration-region">Region<input id="administration-region" name="region" readonly></label>
+      <label for="administration-stale_minutes">Scan stale after (minutes)<input id="administration-stale_minutes" type="number" name="stale_minutes" min="5" max="1440" required></label>
+      <label for="administration-retry_seconds">Alert retry delay (seconds)<input id="administration-retry_seconds" type="number" name="retry_seconds" min="30" max="3600" required></label>
+      <label for="administration-protected_operations">Protected operations, comma-separated<input id="administration-protected_operations" name="protected_operations" placeholder="s3:GetObject"></label>
+      <label for="administration-trusted_deployers">Trusted deployer role ARNs, comma-separated<input id="administration-trusted_deployers" name="trusted_deployers"></label>
+      <label for="administration-trusted_accounts">Trusted AWS account IDs, comma-separated<input id="administration-trusted_accounts" name="trusted_accounts"></label>
+      <label for="administration-webhook">HTTPS webhook<input id="administration-webhook" name="webhook" type="url" maxlength="1500"></label>
+      <label class="check" for="administration-activity_enabled"><input id="administration-activity_enabled" name="activity_enabled" type="checkbox">Use saved CloudTrail evidence</label>
+      <label class="check" for="administration-experimental_enabled"><input id="administration-experimental_enabled" name="experimental_enabled" type="checkbox">Show experimental analysis</label>
+      <label for="administration-reason">Reason<input id="administration-reason" name="reason" maxlength="500" required></label><button class="primary">Save settings</button>
+    </form><pre id="admin-audit" aria-live="polite">Loading audit…</pre>
   </details>
   <details><summary>Dashboard users</summary>
-    <div id="admin-users"></div>
+    <div id="admin-users" aria-live="polite"></div>
     <form id="user-form" class="work-form">
-      <label>Username<input name="username" maxlength="40" required></label>
-      <label>New password (required for new user)<input type="password" name="password" autocomplete="new-password" maxlength="128"></label>
-      <label class="check"><input type="checkbox" name="Viewer">Viewer</label><label class="check"><input type="checkbox" name="Analyst">Analyst</label>
-      <label class="check"><input type="checkbox" name="Administrator">Administrator</label>
-      <label class="check"><input type="checkbox" name="enabled" checked>Enabled</label><button class="primary">Save user</button>
+      <label for="administration-username">Username<input id="administration-username" name="username" maxlength="40" required></label>
+      <label for="administration-password">New password (required for new user)<input id="administration-password" type="password" name="password" autocomplete="new-password" maxlength="128"></label>
+      <label class="check" for="administration-viewer"><input id="administration-viewer" type="checkbox" name="Viewer">Viewer</label><label class="check" for="administration-analyst"><input id="administration-analyst" type="checkbox" name="Analyst">Analyst</label>
+      <label class="check" for="administration-administrator"><input id="administration-administrator" type="checkbox" name="Administrator">Administrator</label>
+      <label class="check" for="administration-enabled"><input id="administration-enabled" type="checkbox" name="enabled" checked>Enabled</label><button class="primary">Save user</button>
     </form>
   </details>
   <p id="admin-message" class="small-note" role="status"></p>

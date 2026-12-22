@@ -51,8 +51,9 @@ function readError(panel, error) {
   panel.replaceChildren(text("p", category + " · " + error.message, "notice"));
 }
 
-function button(label, onClick) {
+function button(label, onClick, ariaLabel) {
   const control = text("button", label, "secondary");
+  if (ariaLabel) control.setAttribute("aria-label", ariaLabel);
   control.type = "button";
   control.addEventListener("click", onClick);
   return control;
@@ -105,24 +106,28 @@ async function loadDirectory(offset = 0) {
       item.append(text("strong", row.name), text("p", displayTypes(row.types) + " · " + state + " · Risk " + band
         + " · " + live + " current bindings · Last use " + localTime(row.lifecycle?.last_use?.event_time)
         + " · Policy " + (row.policy_status || "Unavailable"), "small-note"),
-        button("Open evidence", () => openIdentity(row.arn)));
+        button("Open evidence", () => openIdentity(row.arn), "Open evidence for " + row.name));
       panel.append(item);
     }
     const navigation = text("div", "", "work-nav");
-    if (offset > 0) navigation.append(button("Previous", () => loadDirectory(Math.max(0, offset - 20))));
+    if (offset > 0) navigation.append(button("Previous", () => loadDirectory(Math.max(0, offset - 20)), "Previous page of identities"));
     navigation.append(text("span", (offset + 1) + "–" + (offset + result.rows.length) + " of " + result.total, "small-note"));
-    if (offset + result.rows.length < result.total) navigation.append(button("Next", () => loadDirectory(offset + 20)));
+    if (offset + result.rows.length < result.total) navigation.append(button("Next", () => loadDirectory(offset + 20), "Next page of identities"));
     panel.append(navigation);
   } catch (error) { if (sequence === directorySequence) readError(panel, error); }
 }
 
+let fieldSequence = 0;
+function nextFieldId(name) { return "field-" + (++fieldSequence) + "-" + name; }
 function makeInput(form, label, name, maxlength, placeholder = "", required = true) {
   const input = document.createElement("input");
   input.name = name;
   input.maxLength = maxlength;
   input.required = required;
   input.placeholder = placeholder;
+  input.id = nextFieldId(name);
   const wrapper = text("label", label);
+  wrapper.htmlFor = input.id;
   wrapper.append(input);
   form.append(wrapper);
 }
@@ -147,12 +152,15 @@ function initialBaselineForm(row) {
   const policyOption = text("label", "Include saved S3 bucket policy");
   const includeBucket = document.createElement("input");
   includeBucket.type = "checkbox";
+  includeBucket.id = nextFieldId("include_bucket_policy");
+  policyOption.htmlFor = includeBucket.id;
   policyOption.prepend(includeBucket);
   approvalFields.append(policyOption);
   makeInput(approvalFields, "Trust caller role ARN (for sts:AssumeRole only)", "trust_caller", 2048, "", false);
   makeInput(form, "Approval reason", "reason", 500);
   const submit = submitButton(form, "Approve initial baseline");
   const message = text("p", "", "small-note");
+  message.setAttribute("role", "status");
   form.append(message);
   form.addEventListener("submit", async event => {
     event.preventDefault();
@@ -308,7 +316,9 @@ function reviewForm(row) {
   choice.name = "decision";
   choice.append(text("option", "Keep open"));
   if (row.evidence.reviewable) choice.append(text("option", "Approve"));
+  choice.id = nextFieldId("decision");
   const label = text("label", "Decision");
+  label.htmlFor = choice.id;
   label.append(choice);
   form.append(label);
   const submit = submitButton(form, "Record decision");
@@ -338,7 +348,9 @@ function suppressionForm(row) {
   days.min = "1";
   days.max = "30";
   days.value = "7";
+  days.id = nextFieldId("days");
   const label = text("label", "Days to suppress");
+  label.htmlFor = days.id;
   label.append(days);
   form.append(label);
   const submit = submitButton(form, "Suppress finding");

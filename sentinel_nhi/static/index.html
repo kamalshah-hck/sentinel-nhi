@@ -4,12 +4,12 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>@@PAGE_TITLE@@ | Sentinel-NHI</title>
 <style>
-:root{font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#172b40;background:#f5f4ef;font-synthesis:none}*{box-sizing:border-box}body{margin:0}button,select,input{font:inherit}button,select{cursor:pointer}header{background:#132c3b;color:white;padding:23px max(24px,calc((100vw - 1180px)/2));display:flex;align-items:center;justify-content:space-between;gap:20px}header strong{font-size:23px;letter-spacing:-.8px}header span{font-size:13px;color:#c4d3d9}.brand{display:flex;align-items:center;gap:12px}.mark{width:32px;height:35px;border:2px solid #77cbb5;border-radius:6px 6px 16px 16px;display:grid;place-items:center;color:#77cbb5;font-weight:bold}main{max-width:1180px;margin:auto;padding:40px 24px 60px}.eyebrow{font-size:12px;letter-spacing:1.5px;font-weight:750;text-transform:uppercase;color:#527067}h1{font-size:clamp(30px,4vw,43px);line-height:1.12;letter-spacing:-1.5px;margin:10px 0 16px}h2{font-size:21px;margin:0 0 10px;letter-spacing:-.4px}h3{font-size:16px;margin:0 0 8px}p{line-height:1.65;margin:0 0 12px}.intro{max-width:730px;color:#53636e}.summary{display:flex;gap:38px;margin:27px 0;padding:20px 0;border-top:1px solid #d9ded9;border-bottom:1px solid #d9ded9}.summary strong{display:block;font-size:29px;letter-spacing:-1px}.summary span{font-size:13px;color:#5a6973}.notice{background:#fff3d8;border-left:3px solid #b07816;padding:13px 16px;margin-bottom:28px;font-size:14px;line-height:1.6}.layout{display:grid;grid-template-columns:1fr 1.05fr;gap:28px;align-items:start}.panel{background:white;border:1px solid #dfe4df;border-radius:12px;padding:25px;min-width:0}.subtle{color:#5e6c77;font-size:14px}.role-list{margin:20px 0;display:grid;gap:9px}.role{background:#fafbf9;border:1px solid #dce3de;border-radius:8px;text-align:left;padding:15px;color:#172b40;width:100%}.role[aria-pressed=true]{background:#eaf5ef;border-color:#358b70;box-shadow:inset 3px 0 #358b70}.role b{display:block;font-size:14px;overflow-wrap:anywhere}.role span{display:block;font-size:12px;color:#597268;margin-top:5px}.rule{border-top:1px solid #e6e9e5;padding:13px 0;display:flex;gap:12px;font-size:14px;line-height:1.55}.rule strong{min-width:53px;color:#267158}.rule.deny strong{color:#a73f37}label{display:block;font-weight:650;font-size:14px;margin:23px 0 9px}select{width:100%;padding:12px;border:1px solid #c8d2cc;border-radius:7px;background:white;color:#172b40}.check{display:flex;gap:10px;align-items:flex-start;font-size:14px;font-weight:450;line-height:1.6;margin:18px 0}.check input{margin-top:5px;accent-color:#267158}.primary{background:#174f42;border:0;color:white;border-radius:7px;padding:13px 20px;font-weight:650;min-height:46px}.primary:disabled{opacity:.55;cursor:wait}button:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visible,a:focus-visible{outline:3px solid #418ba7;outline-offset:3px}.result{margin-top:22px;background:#f2f5f2;border-radius:9px;padding:20px;border:1px solid #dde4dd}.result[data-decision=Allow]{background:#eaf5ed;border-color:#a7ceb2}.result[data-decision=Deny]{background:#fff0ec;border-color:#e8b3a6}.result[data-decision=Conditional]{background:#fff6df;border-color:#ddca95}.answer{font-size:30px;font-weight:750;letter-spacing:-.6px;margin-bottom:8px}.result p{font-size:14px}.explanation{margin:32px 0 0;padding-top:25px;border-top:1px solid #d9ded9;display:grid;grid-template-columns:1fr 1fr;gap:35px}.steps{font-size:14px;color:#53636e;line-height:1.8;padding-left:18px}details{margin-top:16px;font-size:13px}summary{cursor:pointer;font-weight:650}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.6 ui-monospace,monospace;background:#f3f5f4;padding:15px;border-radius:7px;max-height:350px;overflow:auto}footer{margin-top:30px;color:#6d7a80;font-size:12px;line-height:1.7}footer a{color:#286650}.hidden{display:none}#load-error{background:#fff0ec;padding:18px;border-radius:8px;margin:15px 0}#resource{overflow-wrap:anywhere;font:12px/1.6 ui-monospace,monospace;color:#597068}#empty{padding:15px 0}.loading{color:#63756b}@media(max-width:780px){.layout,.explanation{grid-template-columns:1fr}.summary{gap:20px;flex-wrap:wrap}main{padding-top:28px}header{padding:18px 24px}header>span{max-width:110px;text-align:right}.panel{padding:20px}}
-.milestone{margin:32px 0}.milestone .layout{margin-top:16px;gap:16px}.evidence-note{margin-top:14px}.activity-summary{font-weight:650}.small-note{font-size:12px;color:#53636e}
+:root{--ink:#172b40;--page:#f5f4ef;--surface:#ffffff;--muted:#53636e;--subtle:#5e6c77;--link:#174f42;--header-bg:#132c3b;--header-muted:#c4d3d9;--primary-bg:#174f42;--on-primary:#ffffff;--footer-muted:#5a6973;--focus:#1f6f8b;font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:var(--ink);background:var(--page);font-synthesis:none}*{box-sizing:border-box}body{margin:0}button,select,input{font:inherit}button,select{cursor:pointer}header{background:var(--header-bg);color:white;padding:23px max(24px,calc((100vw - 1180px)/2));display:flex;align-items:center;justify-content:space-between;gap:20px}header strong{font-size:23px;letter-spacing:-.8px}header span{font-size:13px;color:var(--header-muted)}.brand{display:flex;align-items:center;gap:12px}.mark{width:32px;height:35px;border:2px solid #77cbb5;border-radius:6px 6px 16px 16px;display:grid;place-items:center;color:#77cbb5;font-weight:bold}main{max-width:1180px;margin:auto;padding:40px 24px 60px}.eyebrow{font-size:12px;letter-spacing:1.5px;font-weight:750;text-transform:uppercase;color:#527067}h1{font-size:clamp(30px,4vw,43px);line-height:1.12;letter-spacing:-1.5px;margin:10px 0 16px}h2{font-size:21px;margin:0 0 10px;letter-spacing:-.4px}h3{font-size:16px;margin:0 0 8px}p{line-height:1.65;margin:0 0 12px}.intro{max-width:730px;color:var(--muted)}.summary{display:flex;gap:38px;margin:27px 0;padding:20px 0;border-top:1px solid #d9ded9;border-bottom:1px solid #d9ded9}.summary strong{display:block;font-size:29px;letter-spacing:-1px}.summary span{font-size:13px;color:#5a6973}.notice{background:#fff3d8;border-left:3px solid #b07816;padding:13px 16px;margin-bottom:28px;font-size:14px;line-height:1.6}.layout{display:grid;grid-template-columns:1fr 1.05fr;gap:28px;align-items:start}.panel{background:white;border:1px solid #dfe4df;border-radius:12px;padding:25px;min-width:0}.subtle{color:var(--subtle);font-size:14px}.role-list{margin:20px 0;display:grid;gap:9px}.role{background:#fafbf9;border:1px solid #dce3de;border-radius:8px;text-align:left;padding:15px;color:#172b40;width:100%}.role[aria-pressed=true]{background:#eaf5ef;border-color:#358b70;box-shadow:inset 3px 0 #358b70}.role b{display:block;font-size:14px;overflow-wrap:anywhere}.role span{display:block;font-size:12px;color:#597268;margin-top:5px}.rule{border-top:1px solid #e6e9e5;padding:13px 0;display:flex;gap:12px;font-size:14px;line-height:1.55}.rule strong{min-width:53px;color:#267158}.rule.deny strong{color:#a73f37}label{display:block;font-weight:650;font-size:14px;margin:23px 0 9px}select{width:100%;padding:12px;border:1px solid #c8d2cc;border-radius:7px;background:white;color:#172b40}.check{display:flex;gap:10px;align-items:flex-start;font-size:14px;font-weight:450;line-height:1.6;margin:18px 0}.check input{margin-top:5px;accent-color:#267158}.primary{background:var(--primary-bg);border:0;color:var(--on-primary);border-radius:7px;padding:13px 20px;font-weight:650;min-height:46px}.primary:disabled{opacity:.55;cursor:wait}button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-visible,summary:focus-visible,a:focus-visible,[tabindex]:focus-visible{outline:3px solid var(--focus);outline-offset:3px}.result{margin-top:22px;background:#f2f5f2;border-radius:9px;padding:20px;border:1px solid #dde4dd}.result[data-decision=Allow]{background:#eaf5ed;border-color:#a7ceb2}.result[data-decision=Deny]{background:#fff0ec;border-color:#e8b3a6}.result[data-decision=Conditional]{background:#fff6df;border-color:#ddca95}.answer{font-size:30px;font-weight:750;letter-spacing:-.6px;margin-bottom:8px}.result p{font-size:14px}.explanation{margin:32px 0 0;padding-top:25px;border-top:1px solid #d9ded9;display:grid;grid-template-columns:1fr 1fr;gap:35px}.steps{font-size:14px;color:#53636e;line-height:1.8;padding-left:18px}details{margin-top:16px;font-size:13px}summary{cursor:pointer;font-weight:650}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.6 ui-monospace,monospace;background:#f3f5f4;padding:15px;border-radius:7px;max-height:350px;overflow:auto}footer{margin-top:30px;color:var(--footer-muted);font-size:12px;line-height:1.7}footer a{color:#286650}.hidden{display:none}#load-error{background:#fff0ec;padding:18px;border-radius:8px;margin:15px 0}#resource{overflow-wrap:anywhere;font:12px/1.6 ui-monospace,monospace;color:#597068}#empty{padding:15px 0}.loading{color:var(--muted)}@media(max-width:780px){.layout,.explanation{grid-template-columns:1fr}.summary{gap:20px;flex-wrap:wrap}main{padding-top:28px}header{padding:18px 24px}header>span{max-width:110px;text-align:right}.panel{padding:20px}}
+.milestone{margin:32px 0}.milestone .layout{margin-top:16px;gap:16px}.evidence-note{margin-top:14px}.activity-summary{font-weight:650}.small-note{font-size:12px;color:var(--muted)}
 </style>
 <style>
 .comparison{margin-top:28px}.compare-controls{display:flex;align-items:end;gap:15px;margin:20px 0}.compare-controls>div{flex:1}.compare-controls label{margin-top:0}.comparison table{border-collapse:collapse;width:100%;font-size:14px}.comparison th,.comparison td{text-align:left;padding:13px 10px;border-bottom:1px solid #e0e7e1;line-height:1.5}.comparison th{color:#5b6c64;font-size:12px;text-transform:uppercase;letter-spacing:.5px}.change-added{color:#9a4c16;font-weight:700}.change-removed{color:#a73f37;font-weight:700}.comparison .table-wrap{overflow-x:auto}.comparison h2{margin-top:5px}#compare-summary{font-weight:650;margin:18px 0 10px}.comparison .notice{margin-top:18px;margin-bottom:0}@media(max-width:780px){.compare-controls{align-items:stretch;flex-direction:column}.comparison th,.comparison td{padding:10px 7px}}
-.milestone{margin:32px 0}.milestone .layout{margin-top:16px;gap:16px}.evidence-note{margin-top:14px}.activity-summary{font-weight:650}.small-note{font-size:12px;color:#53636e}
+.milestone{margin:32px 0}.milestone .layout{margin-top:16px;gap:16px}.evidence-note{margin-top:14px}.activity-summary{font-weight:650}.small-note{font-size:12px;color:var(--muted)}
 </style>
 <style>.workspace-header{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap}.workspace-header h1{margin-bottom:0}.work-panel{margin:22px 0}.work-form{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:end;margin:14px 0}.work-form label{margin:0;min-width:135px;flex:1}.work-form label.check{min-width:90px;align-self:center}.work-form input:not([type=checkbox]),.work-form select{display:block;width:100%;margin-top:5px;padding:9px;border:1px solid #bdcbc4;border-radius:7px;background:white;color:#172b40}.work-form input[readonly]{background:#f2f5f2}.work-form .primary{min-height:40px;padding:9px 13px}.secondary{background:white;color:#174f42;border:1px solid #83a39a;border-radius:7px;padding:8px 12px;font-weight:650}.work-row{border-top:1px solid #dfe4df;padding:11px 0;overflow-wrap:anywhere}.work-row>strong{display:block}.work-nav{display:flex;gap:10px;align-items:center;margin-top:12px}#identity-detail:not(:empty){border-top:2px solid #90b8a7;margin-top:16px;padding-top:16px}#session-account{font-size:13px}.work-form input:focus{outline-offset:1px}.table-wrap{overflow-x:auto}.work-panel table{border-collapse:collapse;width:100%;margin:8px 0;font-size:13px}.work-panel th,.work-panel td{text-align:left;border-bottom:1px solid #dfe4df;padding:7px 9px;overflow-wrap:anywhere}#sign-in{max-width:720px;margin:auto}#sign-in .notice{margin:0}.work-panel .notice{margin:10px 0}</style>
 
@@ -17,33 +17,44 @@
 .workspace-header h1{margin:0;letter-spacing:-1.2px}.account-controls{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 .workspace-nav{display:flex;flex-wrap:wrap;gap:6px;border-bottom:1px solid #cfdcd4;margin:20px 0 24px;padding:0 0 12px}
 .workspace-nav a{padding:8px 11px;border-radius:7px;text-decoration:none;color:#285244;font-size:14px;font-weight:650;white-space:nowrap}
-.workspace-nav a:hover{background:#e8f0e9}.workspace-nav a[aria-current=page]{background:#174f42;color:#fff}
-.identity-links{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:14px}.identity-links a,.notice a{color:#174f42}
+.workspace-nav a:hover{background:#e8f0e9}.workspace-nav a[aria-current=page]{background:var(--primary-bg);color:var(--on-primary)}
+.identity-links{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:14px}.identity-links a,.notice a{color:var(--link)}
 .page-evidence{gap:16px}.page-evidence>.panel{margin:0 0 15px}.identity-picker{max-width:440px}.identity-picker label{margin-top:14px}
 @media(max-width:780px){.workspace-nav{gap:4px}.workspace-nav a{padding:7px 8px;font-size:13px}.workspace-header{gap:10px}}
 </style>
+<style>
+/* Accessibility pass (NFR-USE, code-side): skip link, captions, motion. */
+.skip-link{position:absolute;left:16px;top:-60px;z-index:10;background:var(--primary-bg);color:var(--on-primary);padding:10px 16px;border-radius:0 0 8px 8px;font-weight:650}
+.skip-link:focus{top:0}
+caption{text-align:left;font-weight:650;font-size:13px;color:var(--muted);padding:8px 10px 4px}
+.workspace-header{justify-content:flex-end}
+.site-footer{max-width:1180px;margin:0 auto;padding:0 24px 36px}
+@media (prefers-reduced-motion: reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
+</style>
 </head>
 <body>
+<a class="skip-link" href="#main-content">Skip to main content</a>
 <header><div class="brand"><span class="mark" aria-hidden="true">S</span><strong>Sentinel-NHI</strong></div><span>FYP development lab</span></header>
-<main>
+<main id="main-content" tabindex="-1">
+<h1>@@PAGE_TITLE@@</h1>
 <section class="panel" id="sign-in" aria-labelledby="sign-in-title">
-  <div class="eyebrow">Local workspace</div><h1 id="sign-in-title">Sign in to Sentinel-NHI</h1>
+  <div class="eyebrow">Local workspace</div><h2 id="sign-in-title">Sign in to Sentinel-NHI</h2>
   <p class="subtle">Use the dashboard account created in the Sentinel launcher.</p>
   <form id="sign-in-form" class="work-form">
-    <label>Username<input name="username" autocomplete="username" maxlength="40" required></label>
-    <label>Password<input name="password" type="password" autocomplete="current-password" maxlength="128" required></label>
+    <label for="sign-in-username">Username<input id="sign-in-username" name="username" autocomplete="username" maxlength="40" required></label>
+    <label for="sign-in-password">Password<input id="sign-in-password" name="password" type="password" autocomplete="current-password" maxlength="128" required></label>
     <button class="primary">Sign in</button>
   </form><p id="session-message" class="notice hidden" role="alert"></p>
 </section>
 <div id="workspace" class="hidden">
   <div class="workspace-header">
-    <h1>@@PAGE_TITLE@@</h1>
-    <div class="account-controls"><span id="session-account"></span> <button id="sign-out" class="secondary">Sign out</button></div>
+    <div class="account-controls"><span id="session-account" role="status"></span> <button id="sign-out" class="secondary">Sign out</button></div>
   </div>
   <nav class="workspace-nav" aria-label="Workspace pages">@@PAGE_NAVIGATION@@</nav>
   <div data-workspace-page="@@PAGE_KEY@@">@@PAGE_CONTENT@@</div>
 </div>
 </main>
+<footer class="site-footer"><p>Sentinel-NHI — local FYP development lab. Read-only toward monitored AWS accounts; it does not change monitored permissions.</p></footer>
 <script>
 'use strict';
 const el=id=>document.getElementById(id);
@@ -82,15 +93,16 @@ el('compare-run')?.addEventListener('click',async()=>{
   const output=el('compare-output');output.replaceChildren();
   const summary=result.needs_review?'Some answers need review because the engine lacks information.':result.added||result.removed?result.added+' example permission(s) added, '+result.removed+' removed.':'No access change in these four examples.';
   const heading=text('p',summary);heading.id='compare-summary';output.append(heading);
-  const wrapper=text('div','','table-wrap'),table=document.createElement('table'),head=document.createElement('thead'),header=document.createElement('tr');
+  const wrapper=text('div','','table-wrap'),table=document.createElement('table'),head=document.createElement('thead'),header=document.createElement('tr');table.append(text('caption','Permission answers before and after the proposed edit'));
   for(const name of ['Permission question','Before','After','Change']){const th=text('th',name);th.scope='col';header.append(th);}head.append(header);table.append(head);const body=document.createElement('tbody');
   const changes={access_added:'Access added',access_removed:'Access removed',unchanged:'Unchanged',needs_review:'Needs review'};
   for(const row of result.rows){const tr=document.createElement('tr');tr.append(text('td',row.label),text('td',row.before.decision),text('td',row.after.decision),text('td',changes[row.change],row.change==='access_added'?'change-added':row.change==='access_removed'?'change-removed':''));body.append(tr);}table.append(body);wrapper.append(table);output.append(wrapper);
  }catch(error){if(sequence===comparisonSequence)el('compare-output').replaceChildren(text('p',error.message));}
  finally{if(sequence===comparisonSequence){button.disabled=false;button.textContent='Preview policy change';}}
 });
-function evidenceTable(headers, rows) {
+function evidenceTable(headers, rows, caption) {
   const wrapper=text('div','','table-wrap'),table=document.createElement('table');
+  table.append(text('caption',caption||headers.join(', ')+' table'));
   const head=document.createElement('thead'),header=document.createElement('tr');
   for(const name of headers){const th=text('th',name);th.scope='col';header.append(th);}
   head.append(header);table.append(head);
@@ -234,7 +246,7 @@ async function loadCandidateLab() {
       text('p',proof.candidate_successes+' successful candidate replays out of '+proof.paired_replays+' paired runs · '+proof.candidate_access_denied+' AccessDenied','small-note'));
     if(proof.status==='Tested' && hasRole('Analyst')){
       const button=text('button','Download tested policy JSON');
-      const status=text('p','','small-note');
+      const status=text('p','','small-note');status.setAttribute('role','status');
       button.type='button';
       button.addEventListener('click',async()=>{
         button.disabled=true;
@@ -388,7 +400,7 @@ async function loadRoleAssessment(role, page) {
       panel.append(disclosure('Draft policy and proposed removals',readiness.draft));
       if(hasRole('Analyst')){
         const check=text('button','Run AWS policy checks');
-        const checks=text('div','', 'small-note');
+        const checks=text('div','', 'small-note');checks.setAttribute('aria-live','polite');
         check.type='button';
         check.addEventListener('click',async()=>{
           check.disabled=true;

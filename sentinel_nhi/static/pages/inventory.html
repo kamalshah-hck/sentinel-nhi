@@ -1,10 +1,10 @@
 <section class="panel work-panel" aria-labelledby="directory-title">
   <h2 id="directory-title">Identity inventory</h2>
   <form id="directory-form" class="work-form">
-    <label>Search by name or ARN<input name="q" maxlength="150" placeholder="Example: Lambda"></label>
-    <label>Identity type<select name="kind"><option value="">All types</option><option value="T1">Lambda</option><option value="T2">ECS</option><option value="T3">EC2</option><option value="T4">Legacy key</option><option value="T5">OIDC</option><option>Unclassified</option></select></label>
-    <label>Lifecycle<select name="state"><option value="">All states</option><option>Active</option><option>Unbound-active</option><option>Dormant</option><option>Orphan</option><option>Insufficient evidence</option></select></label>
-    <label>Risk band<select name="band"><option value="">All bands</option><option>Low</option><option>Medium</option><option>High</option><option>Critical</option><option>Uncertain</option></select></label>
+    <label for="inventory-q">Search by name or ARN<input id="inventory-q" name="q" maxlength="150" placeholder="Example: Lambda"></label>
+    <label for="inventory-kind">Identity type<select id="inventory-kind" name="kind"><option value="">All types</option><option value="T1">Lambda</option><option value="T2">ECS</option><option value="T3">EC2</option><option value="T4">Legacy key</option><option value="T5">OIDC</option><option>Unclassified</option></select></label>
+    <label for="inventory-state">Lifecycle<select id="inventory-state" name="state"><option value="">All states</option><option>Active</option><option>Unbound-active</option><option>Dormant</option><option>Orphan</option><option>Insufficient evidence</option></select></label>
+    <label for="inventory-band">Risk band<select id="inventory-band" name="band"><option value="">All bands</option><option>Low</option><option>Medium</option><option>High</option><option>Critical</option><option>Uncertain</option></select></label>
     <button class="primary">Apply filters</button>
   </form>
   <p class="small-note"><a id="inventory-export" class="hidden" href="/reports/inventory.csv">Download filtered inventory CSV</a></p>

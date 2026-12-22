@@ -260,6 +260,25 @@ and `--name NAME` overrides the dated default bundle name. Candidate
 policy drafts are deliberately not in the bundle; they stay
 human-reviewed and are exported per identity from the dashboard.
 
+## Accessibility (NFR-USE, code-side pass)
+
+The dashboard shell and pages were audited and fixed in code: `lang`
+and a per-page `<title>`, header/nav/main/footer landmarks, a
+skip-to-content link, exactly one `<h1>` per page with no skipped
+heading levels, explicit `label for=` on every static form control
+(JS-built fields get a generated id wired to their label), accessible
+names on all buttons/links (repeated actions such as "Open evidence"
+are disambiguated per identity), `scope="col"` headers plus a
+`<caption>` on dynamically built data tables, a visible
+`:focus-visible` outline, `prefers-reduced-motion` support,
+`aria-live`/`role="status"` on dynamic result and status regions, and
+a declared colour palette whose normal-text foreground/background
+pairs all meet WCAG AA 4.5:1 (footer and loading text were darkened
+to pass). `tests/test_accessibility_static.py` checks these
+statically on every rendered page. Honestly: this is a code-side pass
+only — participant usability testing and screen-reader testing have
+**not** been done and remain owed before any usability claim.
+
 ## Architecture (M1–M9)
 
 Modular monolith: FastAPI + Pydantic, HTML/JS workspace pages,
