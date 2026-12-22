@@ -2,7 +2,6 @@
 
 from datetime import datetime
 from fractions import Fraction
-from itertools import product
 import re
 
 from sentinel_nhi.drift import active_inputs
@@ -18,38 +17,71 @@ LEVELS = {"E": (0, .5, 1), "P": (0, .25, .5, .75, 1), "D": (0, .5, 1), "O": (0, 
 BANDS = ((0, "Low"), (30, "Medium"), (50, "High"), (70, "Critical"))
 
 
+_BAND_NAMES = tuple(name for _, name in BANDS)
+
+
+def _band_index(score):
+    if score >= 70:
+        return 3
+    if score >= 50:
+        return 2
+    if score >= 30:
+        return 1
+    return 0
+
+
 def _band(score):
-    return next(name for threshold, name in reversed(BANDS) if score >= threshold)
+    return _BAND_NAMES[_band_index(score)]
 
 
 def _possible_bands(details, lower):
-    categories = [factor for factor in LEVELS if details[factor]["value"] is None]
+    """Bands reachable over missing categorical levels + continuous bounds.
+
+    Equivalent to enumerating every level combination, but collapses
+    combinations into a deduplicated set of (discrete points, E==1, P==1)
+    states first. The E==1 and P==1 state contributes only Critical (the
+    override), exactly as in the enumeration. This is the hot path when
+    scoring hundreds of identities with sensitivity presentations.
+    """
     continuous = sum(details[factor]["upper_points"] for factor in ("G", "C")
                      if details[factor]["value"] is None)
-    names = [name for _, name in BANDS]
+    states = {(Fraction(0), details["E"]["value"] == 1, details["P"]["value"] == 1)}
+    for factor in LEVELS:
+        if details[factor]["value"] is not None:
+            continue
+        points = [100 * details[factor]["weight"] * Fraction(level) for level in LEVELS[factor]]
+        states = {
+            (total + point, e_one or (factor == "E" and level == 1),
+             p_one or (factor == "P" and level == 1))
+            for total, e_one, p_one in states
+            for level, point in zip(LEVELS[factor], points)
+        }
     possible = set()
-    for levels in product(*(LEVELS[factor] for factor in categories)):
-        assumed = dict(zip(categories, map(Fraction, levels)))
-        if all(assumed.get(factor, details[factor]["value"]) == 1 for factor in ("E", "P")):
-            possible.add("Critical")
+    for total, e_one, p_one in states:
+        if e_one and p_one:
+            possible.add(3)
         else:
-            minimum = lower + sum(100 * details[factor]["weight"] * value for factor, value in assumed.items())
-            possible.update(names[names.index(_band(minimum)):names.index(_band(minimum + continuous)) + 1])
-    return [name for name in names if name in possible]
+            minimum = lower + total
+            possible.update(range(_band_index(minimum), _band_index(minimum + continuous) + 1))
+    return [_BAND_NAMES[index] for index in sorted(possible)]
+
+
+def _as_fraction(value):
+    return value if isinstance(value, Fraction) else Fraction(str(value))
 
 
 def score_risk(factors, weights=BASE_WEIGHTS, *, evidence=None):
     """Return exact scores and bounds. The API serializes fractions for display."""
     if set(factors) != set(BASE_WEIGHTS) or set(weights) != set(BASE_WEIGHTS):
         raise ValueError("All six risk factors and weights are required.")
-    weights = {factor: Fraction(str(weights[factor])) for factor in BASE_WEIGHTS}
+    weights = {factor: _as_fraction(weights[factor]) for factor in BASE_WEIGHTS}
     if sum(weights.values()) != 1 or any(weight < 0 for weight in weights.values()):
         raise ValueError("Risk weights must be nonnegative and sum to one.")
 
     details = {}
     for factor, weight in weights.items():
         raw = factors[factor]
-        value = Fraction(str(raw)) if raw is not None else None
+        value = _as_fraction(raw) if raw is not None else None
         if value is not None and (not 0 <= value <= 1 or (factor in LEVELS and value not in LEVELS[factor])):
             raise ValueError(f"Invalid value for factor {factor}.")
         points = 100 * weight
@@ -71,6 +103,34 @@ def score_risk(factors, weights=BASE_WEIGHTS, *, evidence=None):
         "band": bands[0] if len(bands) == 1 else None, "possible_bands": bands,
         "critical_override": critical_override, "missing": missing, "factors": details,
     }
+
+
+def _score_bounds(factors, weights):
+    """Lower/upper/possible-bands only; factors already validated by score_risk.
+
+    Sensitivity presentation needs these fields for 12 perturbed weight
+    sets per identity; building full evidence details each time dominated
+    full-inventory rendering. Semantics match score_risk exactly.
+    """
+    details = {}
+    lower = upper = Fraction(0)
+    missing = []
+    for factor in BASE_WEIGHTS:
+        raw = factors[factor]
+        value = _as_fraction(raw) if raw is not None else None
+        points = 100 * weights[factor]
+        if value is None:
+            missing.append(factor)
+            lower_points, upper_points = Fraction(0), points
+        else:
+            lower_points = upper_points = value * points
+        lower += lower_points
+        upper += upper_points
+        details[factor] = {"value": value, "weight": weights[factor],
+                           "upper_points": upper_points}
+    bands = _possible_bands(details, lower)
+    return {"lower": lower, "upper": upper, "possible_bands": bands,
+            "band": bands[0] if len(bands) == 1 else None, "missing": missing}
 
 
 def trust_exposure(identity, project_id, trusted_accounts=()):
@@ -222,16 +282,31 @@ def _perturbed(weights, factor, delta_percent):
             for name, weight in weights.items()}
 
 
+_PRESENTATION_CACHE = {}
+_PRESENTATION_CACHE_MAX = 4096
+
+
 def band_presentation_for_weights(factors, weights, *, base=None):
-    """band_presentation evaluated around an explicit weight set."""
-    weights = {factor: Fraction(str(weights[factor])) for factor in BASE_WEIGHTS}
+    """band_presentation evaluated around an explicit weight set.
+
+    Pure function of (factors, weights); memoized because inventories
+    contain many identities sharing a factor pattern and each evaluation
+    scores 13 weight sets. Callers get a copy, so mutation cannot poison
+    the cache.
+    """
+    weights = {factor: _as_fraction(weights[factor]) for factor in BASE_WEIGHTS}
+    cache_key = (tuple(repr(factors[factor]) for factor in BASE_WEIGHTS),
+                 tuple(weights[factor] for factor in BASE_WEIGHTS))
+    cached = _PRESENTATION_CACHE.get(cache_key)
+    if cached is not None:
+        return {**cached, "possible_bands": list(cached["possible_bands"])}
     base = base if base is not None else score_risk(factors, weights)
-    candidates = [base, *(score_risk(factors, _perturbed(weights, factor, delta))
+    candidates = [base, *(_score_bounds(factors, _perturbed(weights, factor, delta))
                            for factor in BASE_WEIGHTS for delta in (-20, 20))]
     bands = {band for row in candidates for band in row["possible_bands"]}
     ordered = [name for _, name in BANDS if name in bands]
     confident = len(ordered) == 1 and base["band"] is not None
-    return {
+    result = {
         "display_band": base["band"] if confident else "Uncertain",
         "confident": confident,
         "point_band": base["band"],
@@ -241,6 +316,10 @@ def band_presentation_for_weights(factors, weights, *, base=None):
         "basis": "\u00b120% single-weight sensitivity" + (" and missing-evidence bounds"
                                                      if base["missing"] else ""),
     }
+    if len(_PRESENTATION_CACHE) >= _PRESENTATION_CACHE_MAX:
+        _PRESENTATION_CACHE.clear()
+    _PRESENTATION_CACHE[cache_key] = {**result, "possible_bands": list(ordered)}
+    return result
 
 
 def privilege_level(identity, snapshot):
