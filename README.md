@@ -18,7 +18,7 @@ not remediate or change monitored permissions.
 > original ≈71% estimate; twelve requirements remain capped at 0.75
 > because their acceptance gates are unmet, and the anomaly module
 > is experimental); the stable demonstration scope is ≈30% (a
-> selected subset, not the total). Local test suite: 168/168 pytest
+> selected subset, not the total). Local test suite: 196/196 pytest
 > (no AWS calls).
 > M3/M4/M9 are locally verified. On 2026-12-22, M1/M2/M5 were
 > live-verified in our own AWS lab account (ap-southeast-2): discovery

@@ -9,7 +9,10 @@ from statistics import mean
 from sentinel_nhi.anomaly import MIN_WINDOWS, event_history, hourly_features, hour_of, sessions
 
 
-MODEL_VERSION = "m8-models-v1"
+MODEL_VERSION = "m8-models-v2"
+# A 99th-percentile threshold needs at least 100 scored calibration windows
+# (one expected exceedance); fewer is a sparse cohort, exposed not scored.
+MIN_CALIBRATION_WINDOWS = 100
 SEED = 721
 TAIL_QUANTILE = .99
 TARGETS = {"precision": .60, "recall": .70}
@@ -38,7 +41,13 @@ class FrozenECOD:
 
 
 class Markov:
-    """Average first-order transition surprise with Laplace smoothing and an unseen token."""
+    """Average first-order transition surprise with Laplace smoothing and an unseen token.
+
+    The unseen token is an open-set marker, not a real action: transitions
+    out of it are smoothed against the pooled training transition count, so
+    a sequence of entirely novel actions is not scored as more likely than
+    a rare known transition merely because the unseen token has no starts.
+    """
 
     def __init__(self, sequences):
         self.vocabulary = {action for sequence in sequences for action in sequence}
@@ -46,11 +55,14 @@ class Markov:
         self.starts = Counter()
         for (action, _), count in self.pairs.items():
             self.starts[action] += count
+        self.total_transitions = sum(self.pairs.values())
 
     def score(self, sequence):
         mapped = [action if action in self.vocabulary else None for action in sequence]
         return mean(
-            -log((self.pairs[first, second] + 1) / (self.starts[first] + len(self.vocabulary) + 1))
+            -log((self.pairs[first, second] + 1)
+                 / ((self.total_transitions if first is None else self.starts[first])
+                    + len(self.vocabulary) + 1))
             for first, second in zip(mapped, mapped[1:])
         )
 
@@ -110,15 +122,21 @@ def fit_cohort(parts):
             models["Isolation Forest"] = IsolationForest(n_estimators=100, random_state=SEED, n_jobs=1).fit(vectors)
     if sequences:
         models["Markov"] = Markov(sequences)
-    fitted = {}
-    if parts["calibration"]:
-        for name, estimator in models.items():
-            values = sorted(score_rows((name, estimator), parts["calibration"]).values())
-            if values:
-                threshold = values[ceil(TAIL_QUANTILE * len(values)) - 1]
-                fitted[name] = (estimator, threshold)
+    fitted, calibration_scored = {}, {}
+    for name, estimator in models.items():
+        values = sorted(score_rows((name, estimator), parts["calibration"]).values())
+        calibration_scored[name] = len(values)
+        if len(values) >= MIN_CALIBRATION_WINDOWS:
+            threshold = values[ceil(TAIL_QUANTILE * len(values)) - 1]
+            fitted[name] = (estimator, threshold)
+        else:
+            unavailable.append(
+                f"{name} calibration has {len(values)} scored windows; at least "
+                f"{MIN_CALIBRATION_WINDOWS} are required for a 99th-percentile threshold.")
     support = {name + "_windows": len(rows) for name, rows in parts.items()}
-    return fitted, {**support, "training_sessions": len(sequences), "calibrated_models": list(fitted), "unavailable": unavailable}
+    return fitted, {**support, "training_sessions": len(sequences),
+                    "calibration_scored": calibration_scored,
+                    "calibrated_models": list(fitted), "unavailable": unavailable}
 
 
 def per_technique(scores, threshold, labels, technique, test_keys):
@@ -131,11 +149,13 @@ def per_technique(scores, threshold, labels, technique, test_keys):
     fn = len(positives) - tp
     precision = tp / (tp + fp) if tp + fp else None
     recall = tp / len(positives) if positives else None
+    false_positive_rate = fp / len(negatives) if negatives else None
     return {"technique": technique, "support": len(positives), "benign_support": len(negatives),
             "unscored_positives": len(positives - scores.keys()), "unscored_benign": len(negatives - scores.keys()),
             "true_positive": tp, "false_positive": fp, "false_negative": fn,
-            "precision": precision, "recall": recall,
-            "undefined": [name for name, value in (("precision", precision), ("recall", recall)) if value is None],
+            "precision": precision, "recall": recall, "false_positive_rate": false_positive_rate,
+            "undefined": [name for name, value in (("precision", precision), ("recall", recall),
+                                                   ("false_positive_rate", false_positive_rate)) if value is None],
             "target_met": precision is not None and recall is not None
             and precision >= TARGETS["precision"] and recall >= TARGETS["recall"]}
 

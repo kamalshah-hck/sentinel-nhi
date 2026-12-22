@@ -39,7 +39,7 @@ caption{text-align:left;font-weight:650;font-size:13px;color:var(--muted);paddin
 <h1>@@PAGE_TITLE@@</h1>
 <section class="panel" id="sign-in" aria-labelledby="sign-in-title">
   <div class="eyebrow">Local workspace</div><h2 id="sign-in-title">Sign in to Sentinel-NHI</h2>
-  <p class="subtle">Use the dashboard account created in the Sentinel launcher.</p>
+  <p class="subtle">Use the dashboard account created in the Sentinel launcher. Trying the synthetic demo? Sign in with the demo admin account you set when seeding it — demo data is labelled SYNTHETIC DEMO DATA on every page. After signing in, start on Inventory, then review open items under Findings.</p>
   <form id="sign-in-form" class="work-form">
     <label for="sign-in-username">Username<input id="sign-in-username" name="username" autocomplete="username" maxlength="40" required></label>
     <label for="sign-in-password">Password<input id="sign-in-password" name="password" type="password" autocomplete="current-password" maxlength="128" required></label>
@@ -194,7 +194,7 @@ async function loadActivity() {
       sourceLabels[event.origin]??event.origin,event.action_candidates[0]??event.api,
       (event.identity_arn??event.role_arn)?.split('/').at(-1)??'Unresolved'
     ])));
-    else panel.append(text('p','No saved events have been imported yet.','subtle'));
+    else panel.append(text('p','No saved events have been imported yet. Import CloudTrail activity (or re-seed the synthetic demo), then reload this page.','subtle'));
   }catch(error){panel.replaceChildren(text('p',error.message,'subtle'));}
 }
 async function loadLambdaTrace() {
@@ -245,7 +245,7 @@ async function loadCandidateLab() {
       evidenceTable(['Check','Result'],Object.entries(proof.checks).map(([key,value])=>[labels[key]??key,value])),
       text('p',proof.candidate_successes+' successful candidate replays out of '+proof.paired_replays+' paired runs · '+proof.candidate_access_denied+' AccessDenied','small-note'));
     if(proof.status==='Tested' && hasRole('Analyst')){
-      const button=text('button','Download tested policy JSON');
+      const button=text('button','Download tested candidate policy JSON (not applied)');
       const status=text('p','','small-note');status.setAttribute('role','status');
       button.type='button';
       button.addEventListener('click',async()=>{
@@ -372,7 +372,8 @@ async function loadIdentityPicker(loadIdentity) {
     picker.disabled=false;
     await loadIdentity({arn:picker.value});
   }catch(error){
-    picker.replaceChildren(new Option(error.message));
+    picker.replaceChildren(new Option('Identities unavailable — reload the page, or run discovery / re-seed the demo first'));
+    picker.title=error.message;
   }
 }
 
@@ -399,17 +400,18 @@ async function loadRoleAssessment(role, page) {
     if(readiness.draft?.policy){
       panel.append(disclosure('Draft policy and proposed removals',readiness.draft));
       if(hasRole('Analyst')){
-        const check=text('button','Run AWS policy checks');
+        const check=text('button','Validate draft policy (read-only AWS checks)');
+        panel.append(text('p','Validation only checks the draft against AWS policy validation and simulation. It does not apply the candidate or change any AWS permission — applying it stays a manual step outside Sentinel-NHI.','small-note'));
         const checks=text('div','', 'small-note');checks.setAttribute('aria-live','polite');
         check.type='button';
         check.addEventListener('click',async()=>{
-          check.disabled=true;
+          check.disabled=true;check.textContent='Validating…';
           try{
             const validation=await api('/recommendations/validate','POST',{identity_arn:role.arn});
             checks.replaceChildren(text('p',validation.status+' · independent replay '+validation.replay),
               disclosure('AWS validation evidence',validation.checks));
           }catch(error){checks.textContent=error.message;}
-          finally{check.disabled=false;}
+          finally{check.disabled=false;check.textContent='Validate draft policy (read-only AWS checks)';}
         });
         panel.append(check,checks);
       }

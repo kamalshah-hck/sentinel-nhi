@@ -10,8 +10,8 @@ from tempfile import NamedTemporaryFile
 
 from sentinel_nhi.anomaly import (Event, FEATURES, FEATURE_VERSION, LOOKBACK, MIN_DAYS, MIN_EVENTS, MIN_WINDOWS,
                                   SESSION_GAP, hour_of, live_events)
-from sentinel_nhi.anomaly_models import (MODEL_VERSION, SEED, TAIL_QUANTILE, TARGETS, cohort_units, fit_cohort,
-                                         package_versions, per_technique, score_rows)
+from sentinel_nhi.anomaly_models import (MIN_CALIBRATION_WINDOWS, MODEL_VERSION, SEED, TAIL_QUANTILE, TARGETS,
+                                         cohort_units, fit_cohort, package_versions, per_technique, score_rows)
 
 
 from sentinel_nhi.paths import data_dir
@@ -78,7 +78,8 @@ def run_experiment(streams, types, boundaries, *, labels=None):
             fitted[kind], support[kind] = fit_cohort(units[kind])
         else:
             support[kind] = {"train_windows": 0, "calibration_windows": 0, "test_windows": 0,
-                             "training_sessions": 0, "calibrated_models": [], "unavailable": []}
+                             "training_sessions": 0, "calibration_scored": {},
+                             "calibrated_models": [], "unavailable": []}
 
     # Freeze the dataset, model setup, labels and learned thresholds before scoring held-out rows.
     manifest = {
@@ -93,7 +94,8 @@ def run_experiment(streams, types, boundaries, *, labels=None):
         "session_idle_minutes": SESSION_GAP.seconds // 60,
         "session_unit": "Recorded principal with idle-gap split. Max transition surprise across sessions ending in an hour.",
         "observed_hours_only": True,
-        "requirements": {"min_days": MIN_DAYS, "min_events": MIN_EVENTS, "min_train_windows": MIN_WINDOWS},
+        "requirements": {"min_days": MIN_DAYS, "min_active_days": MIN_DAYS, "min_events": MIN_EVENTS,
+                         "min_train_windows": MIN_WINDOWS, "min_calibration_windows": MIN_CALIBRATION_WINDOWS},
         "split": {"train_before": train_end.isoformat(), "calibration_before": calibration_end.isoformat(),
                   "test_before": test_end.isoformat()},
         "held_out_techniques": list(HELD_OUT) if labelled else [],
@@ -102,7 +104,10 @@ def run_experiment(streams, types, boundaries, *, labels=None):
         "libraries": package_versions() if any("Isolation Forest" in models for models in fitted.values()) else {},
         "settings": {"random_seed": SEED, "forest_trees": 100, "forest_jobs": 1, "forest_max_samples": "auto",
                      "ecod": "training-only empirical tails with add-one smoothing",
-                     "markov": "Laplace-smoothed first-order transitions"},
+                     "markov": "Laplace-smoothed first-order transitions; unseen-token transitions "
+                               "smoothed against pooled training transitions",
+                     "combo": "ECOD+Markov (union) reports the alert set the per-model findings "
+                              "already emit; it adds no findings of its own"},
         "threshold_quantile": TAIL_QUANTILE, "threshold_comparison": "strictly greater than",
         "thresholds": {kind: {name: threshold for name, (_, threshold) in models.items()}
                        for kind, models in fitted.items()},
@@ -116,8 +121,10 @@ def run_experiment(streams, types, boundaries, *, labels=None):
         if not rows:
             continue
         keys = {(identity, hour) for identity, hour, _, _ in rows}
+        alert_keys = {}
         for name, (estimator, threshold) in models.items():
             scores = score_rows((name, estimator), rows)
+            alert_keys[name] = ({key for key, score in scores.items() if score > threshold}, set(scores))
             counts = [per_technique(scores, threshold, labels, technique, keys) for technique in HELD_OUT] if labelled else []
             results.append({"type": kind, "model": name, "threshold": threshold, "scored_hours": len(scores),
                             "test_hours": len(keys), "per_technique": counts})
@@ -125,6 +132,16 @@ def run_experiment(streams, types, boundaries, *, labels=None):
                 if score > threshold:
                     findings.append({"label": "Experimental", "identity": identity, "type": kind, "model": name,
                                      "hour": hour.isoformat(), "score": score, "threshold": threshold})
+        if {"ECOD", "Markov"} <= alert_keys.keys():
+            # The findings above already emit the union of both models' alerts;
+            # report that combined alert set's metrics instead of only the
+            # per-model rows, which each miss the other's technique.
+            alerts = alert_keys["ECOD"][0] | alert_keys["Markov"][0]
+            scored = alert_keys["ECOD"][1] | alert_keys["Markov"][1]
+            binary = {key: 1.0 if key in alerts else 0.0 for key in scored}
+            counts = [per_technique(binary, 0.5, labels, technique, keys) for technique in HELD_OUT] if labelled else []
+            results.append({"type": kind, "model": "ECOD+Markov (union)", "threshold": None,
+                            "scored_hours": len(scored), "test_hours": len(keys), "per_technique": counts})
 
     return {
         "label": "Experimental", "scope": "Synthetic only" if labelled else "Saved AWS activity",

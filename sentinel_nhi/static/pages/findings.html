@@ -1,5 +1,6 @@
 <section class="panel work-panel" aria-labelledby="findings-title">
   <h2 id="findings-title">Findings and alerts</h2>
+  <p class="subtle">Triage open items here. For drift findings, <strong>Approve</strong> accepts the changed permissions as the new approved baseline; <strong>Keep open</strong> leaves the finding for later review. Suppression only hides a finding temporarily — it does not fix it.</p>
   <form id="finding-filters" class="work-form">
     <label for="findings-kind">Category<select id="findings-kind" name="kind"><option value="">All categories</option><option>Drift</option><option>Lifecycle</option><option>Risk</option><option>Experimental</option></select></label>
     <label for="findings-finding_type">Finding type<select id="findings-finding_type" name="finding_type">
@@ -8,7 +9,7 @@
       <option>Unrotated key</option><option>Experimental anomaly</option><option>Risk assessment</option>
     </select></label>
     <label for="findings-state">Review state<select id="findings-state" name="state"><option value="">All states</option><option>Open</option><option>Approved</option><option>Resolved</option><option>Superseded</option><option>Suppressed</option></select></label>
-    <button class="primary">Apply filters</button><button class="secondary hidden" type="button" id="refresh-findings">Sync saved evidence</button>
+    <button class="primary">Apply filters</button><button class="secondary" type="button" id="clear-finding-filters">Clear filters</button><button class="secondary hidden" type="button" id="refresh-findings">Sync saved evidence</button>
   </form>
   <p class="small-note"><a id="findings-export" class="hidden" href="/reports/findings.pdf">Download filtered findings PDF</a> · <a href="/reports/baseline-audit.csv">Download baseline audit CSV</a> | <a href="/reports/weekly-baseline-audit.csv">Download weekly baseline audit</a></p>
   <p id="findings-action" class="small-note" role="status"></p><div id="finding-results" aria-live="polite"></div>

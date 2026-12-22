@@ -95,7 +95,7 @@ async function loadDirectory(offset = 0) {
         disclosure("Inventory refresh and pagination", attempt));
     }
     if (!result.rows.length) {
-      panel.append(text("p", "No identities match these filters.", "subtle"));
+      panel.append(text("p", "No identities match these filters. Clear the filters above to see every identity in the saved scan.", "subtle"));
       return;
     }
     for (const row of result.rows) {
@@ -164,7 +164,9 @@ function initialBaselineForm(row) {
   form.append(message);
   form.addEventListener("submit", async event => {
     event.preventDefault();
+    if (!window.confirm("Approve this identity's current permissions as its baseline? Future drift is measured against this approval. This does not change anything in AWS.")) return;
     submit.disabled = true;
+    submit.textContent = "Approving baseline…";
     try {
       const supplied = formValue(form, "context").trim();
       const context = supplied ? JSON.parse(supplied) : {};
@@ -176,8 +178,9 @@ function initialBaselineForm(row) {
       await api("/baseline/initial", "POST", {arn: row.arn, scan_version: row.baseline.current_scan,
         reason: formValue(form, "reason"), probes});
       await openIdentity(row.arn);
+      el("identity-detail").prepend(text("p", "Baseline approved. Future scans are compared against this approval.", "notice"));
     } catch (error) { message.textContent = error.message; }
-    finally { submit.disabled = false; }
+    finally { submit.disabled = false; submit.textContent = "Approve initial baseline"; }
   });
   return form;
 }
@@ -324,7 +327,9 @@ function reviewForm(row) {
   const submit = submitButton(form, "Record decision");
   form.addEventListener("submit", async event => {
     event.preventDefault();
+    if (formValue(form, "decision") === "Approve" && !window.confirm("Approve this drift? The changed permissions become the new approved baseline. This does not change anything in AWS.")) return;
     submit.disabled = true;
+    submit.textContent = "Recording decision…";
     const message = el("findings-action");
     try {
       const result = await api("/findings/" + row.id + "/review", "POST", {
@@ -333,7 +338,7 @@ function reviewForm(row) {
       message.textContent = result.duplicate ? "This decision was already recorded." : "Review saved · " + result.state;
       await loadFindings();
     } catch (error) { message.textContent = error.message; }
-    finally { submit.disabled = false; }
+    finally { submit.disabled = false; submit.textContent = "Record decision"; }
   });
   return form;
 }
@@ -356,7 +361,9 @@ function suppressionForm(row) {
   const submit = submitButton(form, "Suppress finding");
   form.addEventListener("submit", async event => {
     event.preventDefault();
+    if (!window.confirm("Suppress this finding for " + days.value + " day(s)? It stays unfixed and reappears when suppression ends.")) return;
     submit.disabled = true;
+    submit.textContent = "Suppressing…";
     const message = el("findings-action");
     try {
       const result = await api("/findings/" + row.id + "/suppress", "POST", {
@@ -365,7 +372,7 @@ function suppressionForm(row) {
       message.textContent = "Suppressed until " + localTime(result.suppressed_until) + ".";
       await loadFindings();
     } catch (error) { message.textContent = error.message; }
-    finally { submit.disabled = false; }
+    finally { submit.disabled = false; submit.textContent = "Suppress finding"; }
   });
   const detail = document.createElement("details");
   detail.append(text("summary", "Temporarily suppress"), form);
@@ -384,7 +391,12 @@ async function loadFindings() {
     exportLink.href = "/reports/findings.pdf?" + query;
     exportLink.classList.remove("hidden");
     panel.replaceChildren();
-    if (!rows.length) panel.append(text("p", "No findings match these filters.", "subtle"));
+    if (rows.length) {
+      const open = rows.filter(row => row.state === "Open").length;
+      const severe = rows.filter(row => row.state === "Open" && ["Critical", "High"].includes(row.severity)).length;
+      panel.append(text("p", rows.length + " finding(s) shown · " + open + " open · " + severe + " open Critical/High — triage those first.", "activity-summary"));
+    }
+    if (!rows.length) panel.append(text("p", "No findings match these filters. Clear the filters above, or use Sync saved evidence to refresh findings from the latest scan.", "subtle"));
     for (const row of rows) {
       const item = text("div", "", "work-row");
       item.append(text("strong", (row.finding_type ?? row.kind) + " · " + shortArn(row.identity) + " · " + row.severity + " · " + row.state),
@@ -456,15 +468,23 @@ el("directory-form")?.addEventListener("submit", event => {
   loadDirectory();
 });
 el("finding-filters")?.addEventListener("submit", event => { event.preventDefault(); loadFindings(); });
+el("clear-finding-filters")?.addEventListener("click", () => { el("finding-filters").reset(); loadFindings(); });
+el("clear-inventory-filters")?.addEventListener("click", () => {
+  el("directory-form").reset();
+  detailSequence++;
+  el("identity-detail").replaceChildren();
+  loadDirectory();
+});
 el("refresh-findings")?.addEventListener("click", async () => {
   const control = el("refresh-findings"), message = el("findings-action");
   control.disabled = true;
+  control.textContent = "Syncing…";
   try {
     await api("/findings/refresh", "POST");
     message.textContent = "Findings synchronized from saved evidence.";
     await loadFindings();
   } catch (error) { message.textContent = error.message; }
-  finally { control.disabled = false; }
+  finally { control.disabled = false; control.textContent = "Sync saved evidence"; }
 });
 el("settings-form")?.addEventListener("submit", async event => {
   event.preventDefault();

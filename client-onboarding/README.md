@@ -70,6 +70,16 @@ sessions; any live session expires within the 1-hour cap.
 - Draft least-privilege candidate policies for your review. We never apply
   changes; your team decides and deploys.
 
+## Template validation
+
+The Terraform template was validated on 22 December 2026 with
+Terraform 1.17.3 and AWS provider 6.75.0 (pinned in
+`.terraform.lock.hcl`): `terraform fmt -check`, `terraform init
+-backend=false`, and `terraform validate` all passed with no errors or
+warnings. Validation checks syntax and provider schema only —
+`terraform plan` and `terraform apply` were **not** run against any AWS
+account. Review the plan output in your own account before applying.
+
 ## Placeholders Sentinel-NHI must fill before sending this to a client
 
 - [ ] Auditor account ID (the account that will assume client roles)

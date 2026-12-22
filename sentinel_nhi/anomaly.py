@@ -32,15 +32,29 @@ def hour_of(time):
 
 
 def event_history(events, before):
-    history = [event for event in events if event.time < before]
+    """Eligibility from unique, time-ordered events before the cutoff.
+
+    Duplicate event IDs count once and input order does not matter. The
+    14-day minimum is observed history, not just elapsed span: events must
+    fall on at least MIN_DAYS distinct UTC days as well as spanning
+    MIN_DAYS, so a burst plus a late straggler is sparse, not eligible.
+    """
+    unique = {}
+    for event in sorted((event for event in events if event.time < before),
+                        key=lambda event: event.time):
+        unique.setdefault(event.event_id, event)
+    history = list(unique.values())
     span = (history[-1].time - history[0].time).total_seconds() / 86400 if history else 0
+    active_days = len({event.time.date() for event in history})
     reasons = []
     if span < MIN_DAYS:
         reasons.append(f"Less than {MIN_DAYS} days between first and last attributable events.")
     if len(history) < MIN_EVENTS:
         reasons.append(f"Fewer than {MIN_EVENTS} valid attributable events.")
+    if active_days < MIN_DAYS:
+        reasons.append(f"Attributable events on fewer than {MIN_DAYS} distinct UTC days.")
     return {"events": len(history), "observed_span_days": round(span, 3),
-            "eligible": not reasons, "reasons": reasons}
+            "active_days": active_days, "eligible": not reasons, "reasons": reasons}
 
 
 def hourly_features(events):
@@ -145,5 +159,6 @@ def live_eligibility(path, inventory):
             row["eligible"] for row in members), "eligible_history_windows": windows,
             "tabular_minimum_possible": windows >= MIN_WINDOWS})
     return {"as_of": before.isoformat(), "identities": identities, "cohorts": cohorts,
-            "minimum_days": MIN_DAYS, "minimum_events": MIN_EVENTS, "minimum_training_windows": MIN_WINDOWS,
+            "minimum_days": MIN_DAYS, "minimum_active_days": MIN_DAYS,
+            "minimum_events": MIN_EVENTS, "minimum_training_windows": MIN_WINDOWS,
             "multi_type": "Multiple workload types are excluded from type-level training to avoid ambiguous labels."}
