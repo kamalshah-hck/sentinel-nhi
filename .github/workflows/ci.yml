@@ -1,0 +1,67 @@
+name: CI
+
+# Local-only verification: the test suite and smoke script make no AWS
+# calls (synthetic demo data only), so CI needs no cloud credentials.
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          if [ -f requirements-dev.txt ]; then
+            python -m pip install -r requirements-dev.txt
+          fi
+
+      - name: Compile check
+        run: python -m compileall -q sentinel_nhi scripts tests
+
+      - name: Secret / account-ID scrub
+        run: |
+          fail=0
+          if grep -rInE --exclude-dir=.git 'AKIA[0-9A-Z]{16}' .; then
+            echo "::error::AWS access key ID pattern found (see above)"
+            fail=1
+          fi
+          if grep -rInE --exclude-dir=.git -- '-----BEGIN [A-Z ]*PRIVATE KEY-----' .; then
+            echo "::error::Private key header found (see above)"
+            fail=1
+          fi
+          bad="$(grep -rIoE --exclude-dir=.git '\b[0-9]{12}\b' . \
+            | grep -vE ':(111111111111|222222222222|333333333333|000000000000|123456789012)$' \
+            || true)"
+          if [ -n "$bad" ]; then
+            echo "$bad"
+            echo "::error::Non-allowlisted 12-digit number(s) found (see above)"
+            fail=1
+          fi
+          exit "$fail"
+
+      - name: Tests (local only, no AWS calls)
+        run: python -m pytest tests -q
+
+      - name: Quickstart smoke (synthetic demo, zero AWS)
+        run: python scripts/quickstart_smoke.py
