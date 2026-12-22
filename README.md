@@ -106,7 +106,7 @@ read-only AWS collection.
 | M3 Effective permissions | Local policy evaluation engine (identity + boundary + bucket/resource policy) | Locally verified |
 | M4 Drift & baselines | Approved baselines, semantic drift comparison, review workflow | Locally verified + live drift demo (added `s3:PutObject` detected `access_added`, reverted clean) |
 | M5 Bindings & lifecycle | Workload bindings, binding history, lifecycle classification | Live-verified bindings in lab account (shared role: 3 bindings before, 2 after cleanup); lifecycle partial |
-| M6 Candidate policies | Subtractive least-privilege drafts gated on observation coverage (S3, DynamoDB, SQS, SNS, Lambda invoke, KMS, Secrets Manager read; exact resources only) | Replay live-verified 20/20 pairs on shadow workloads (S3 fixture); drafts still human-reviewed |
+| M6 Candidate policies | Subtractive least-privilege drafts gated on observation coverage (S3, DynamoDB, SQS, SNS, Lambda invoke, KMS, Secrets Manager read; exact resources only) | Replay live-verified 20/20 pairs on shadow workloads (S3 fixture); SQS/SNS/KMS/Secrets/Lambda replay harness shipped, live run pending; drafts still human-reviewed |
 | M7 Risk scoring | Six-factor model, exact bounds, bounds-first band presentation | Implemented; band-stability defect mitigated by presentation, target still missed |
 | M8 Anomaly | Experimental anomaly evaluation, gated off by default | Experimental |
 | M9 Review & reports | Findings, suppression, webhook alerts, CSV/PDF reports | Locally verified |

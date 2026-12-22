@@ -28,6 +28,7 @@ LAB_MODULES = {
     "check_engine": (False, "Live simulator agreement for the policy engine."),
     "check_operators": (False, "Live simulator agreement for condition operators."),
     "check_candidate_lab": (True, "Shadow-workload candidate replay; creates/deletes resources."),
+    "check_candidate_families_lab": (True, "Candidate replay for SQS/SNS/KMS/Secrets/Lambda; creates/deletes."),
     "check_compute_lab": (True, "Temporary ECS/EC2 compute fixtures; creates/deletes resources."),
     "check_legacy_lab": (True, "Temporary IAM user + access key fixture; creates/deletes."),
     "check_schedule_lab": (True, "Temporary disabled EventBridge rule; creates/deletes."),
@@ -37,6 +38,7 @@ LAB_MODULES = {
     "trace_lambda_probe": (False, "Correlate saved Lambda probe evidence with CloudTrail."),
     "lambda_probe": (False, "Lambda handler payload deployed by seed_lambda_probe."),
     "lambda_candidate_replay": (False, "Lambda handler payload deployed by check_candidate_lab."),
+    "lambda_candidate_families": (False, "Lambda handler payload deployed by check_candidate_families_lab."),
 }
 
 
