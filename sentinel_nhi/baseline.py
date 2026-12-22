@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS approvals (
     role_arn TEXT NOT NULL,
     observation TEXT NOT NULL REFERENCES observations(version),
     probes TEXT NOT NULL,
+    probe_scope TEXT,
     operator TEXT NOT NULL,
     reason TEXT NOT NULL,
     approved_at TEXT NOT NULL
@@ -52,6 +53,9 @@ def transaction(path):
     try:
         connection.execute("PRAGMA foreign_keys = ON")
         connection.executescript(SCHEMA)
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(approvals)")}
+        if "probe_scope" not in columns:  # databases created before probe-scope recording
+            connection.execute("ALTER TABLE approvals ADD COLUMN probe_scope TEXT")
         with connection:
             connection.execute("BEGIN IMMEDIATE")
             yield connection
@@ -125,6 +129,84 @@ def record_scan(path, snapshot, *, activity_path=None, trigger="saved_scan"):
         return report
 
 
+MAX_PROBES = 100
+
+
+def _as_list(value):
+    if value is None:
+        return []
+    return value if isinstance(value, list) else [value]
+
+
+def auto_probes(snapshot, role_arn, limit=MAX_PROBES):
+    """Generate drift probes from a role's collected policies.
+
+    Expands every statement's actions x resources (NotAction/NotResource
+    statements are skipped: they cannot be probed as a positive request),
+    then greedily keeps up to ``limit`` probes maximising distinct
+    action/resource/effect coverage, deterministically. Returns
+    (probes, scope) where scope records generated/kept counts and whether
+    the set was truncated, so a capped baseline never claims full coverage.
+    """
+    from sentinel_nhi.drift import active_inputs
+
+    role, collection = snapshot_identity(snapshot, role_arn)
+    policies, _boundary = active_inputs(collection)
+    candidates, seen = [], set()
+    for document in policies:
+        statements = document.get("Statement", []) if isinstance(document, dict) else []
+        for statement in _as_list(statements):
+            if not isinstance(statement, dict) or "NotAction" in statement or "NotResource" in statement:
+                continue
+            effect = statement.get("Effect", "Allow")
+            context = {}
+            condition = statement.get("Condition", {})
+            if isinstance(condition, dict):
+                for operator in ("StringEquals", "StringLike"):
+                    pairs = condition.get(operator, {})
+                    if isinstance(pairs, dict):
+                        for key, value in pairs.items():
+                            values = _as_list(value)
+                            if values and isinstance(values[0], str):
+                                context[key] = values[0]
+            for action in _as_list(statement.get("Action")):
+                for resource in _as_list(statement.get("Resource")):
+                    if not isinstance(action, str) or not isinstance(resource, str):
+                        continue
+                    key = (effect, action.lower(), resource,
+                           json.dumps(context, sort_keys=True))
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    candidates.append({
+                        "label": f"auto {effect} {action}"[:120],
+                        "action": action, "resource": resource, "context": context,
+                        "include_bucket_policy": False, "trust_caller_arn": None,
+                        "_effect": effect})
+    candidates.sort(key=lambda p: (p["action"].lower(), p["resource"], p["_effect"]))
+    kept, actions, resources, effects = [], set(), set(), set()
+    remaining = list(candidates)
+    while remaining and len(kept) < limit:
+        def gain(probe):
+            return ((probe["action"].lower() not in actions) * 4
+                    + (probe["resource"] not in resources) * 2
+                    + (probe["_effect"] not in effects))
+        best = max(remaining, key=lambda p: (gain(p),))
+        # deterministic tie-break: first candidate in sorted order with max gain
+        best = next(p for p in remaining if gain(p) == gain(best))
+        remaining.remove(best)
+        kept.append(best)
+        actions.add(best["action"].lower())
+        resources.add(best["resource"])
+        effects.add(best["_effect"])
+    probes = [{k: v for k, v in probe.items() if not k.startswith("_")} for probe in kept]
+    scope = {"source": "auto_generated_from_collected_policies",
+             "generated": len(candidates), "kept": len(probes),
+             "limit": limit, "truncated": len(candidates) > len(probes),
+             "distinct_actions": len(actions), "distinct_resources": len(resources)}
+    return probes, scope
+
+
 def approve(path, role_arn, scan_version, previous_version, reason, operator, requests=None):
     with transaction(path) as db:
         return approve_locked(db, role_arn, scan_version, previous_version, reason, operator, requests)
@@ -144,27 +226,38 @@ def approve_locked(db, role_arn, scan_version, previous_version, reason, operato
         raise ValueError("The baseline changed. Review the current version before approving.")
     if previous and previous["observation"] == scan_version:
         raise ValueError("This snapshot is already the approved baseline.")
+    snapshot = json.loads(current["snapshot"])
+    probe_scope = None
     if previous:
         if requests is not None:
             raise ValueError("Approval must retain the existing permission requests.")
         probes = json.loads(previous["probes"])
+        probe_scope = json.loads(previous["probe_scope"]) if previous["probe_scope"] else None
+    elif requests is None:
+        # No curated requests supplied: generate probes from the collected
+        # policies, capped at MAX_PROBES with truncation recorded.
+        generated, probe_scope = auto_probes(snapshot, role_arn)
+        probes = [ComparisonProbe.model_validate(probe).model_dump() for probe in generated]
     else:
-        if not isinstance(requests, list) or len(requests) > 100:
+        if not isinstance(requests, list) or len(requests) > MAX_PROBES:
             raise ValueError("Initial approval accepts up to 100 permission requests.")
         probes = [ComparisonProbe.model_validate(probe).model_dump() for probe in requests]
+        probe_scope = {"source": "operator_supplied", "generated": len(probes),
+                       "kept": len(probes), "limit": MAX_PROBES, "truncated": False}
 
-    snapshot = json.loads(current["snapshot"])
     comparison = compare_snapshots(json.loads(previous["snapshot"]) if previous else snapshot,
                                    snapshot, role_arn, probes)
     if comparison["needs_review"]:
         raise ValueError("Resolve uncertain permission decisions before approving this baseline.")
     approved_at = datetime.now(timezone.utc).isoformat()
     cursor = db.execute("""
-        INSERT INTO approvals (role_arn, observation, probes, operator, reason, approved_at)
-        VALUES (?, ?, ?, ?, ?, ?)
-    """, (role_arn, scan_version, json.dumps(probes), operator, reason, approved_at))
+        INSERT INTO approvals (role_arn, observation, probes, probe_scope, operator, reason, approved_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+    """, (role_arn, scan_version, json.dumps(probes),
+          json.dumps(probe_scope) if probe_scope else None, operator, reason, approved_at))
     return {"baseline_version": cursor.lastrowid, "scan_version": scan_version,
-            "role_arn": role_arn, "operator": operator, "reason": reason, "approved_at": approved_at}
+            "role_arn": role_arn, "operator": operator, "reason": reason, "approved_at": approved_at,
+            "probe_count": len(probes), "probe_scope": probe_scope}
 
 
 def status(path):

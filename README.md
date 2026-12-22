@@ -130,9 +130,12 @@ role.
   **missed** (25% worst scenario) and reported as such.
 - Synthetic fixtures prove local behaviour only. They are not AWS
   acceptance evidence.
-- Known issue: initial baseline approval fails when the auto-generated
-  probe set exceeds 100 permission requests; supply a curated
-  `--requests` file until the probe cap is fixed.
+- Initial baseline approval without a curated `--requests` file
+  auto-generates drift probes from the role's collected policies, capped
+  at 100 with coverage-first selection; truncation (generated vs kept
+  counts) is recorded in the approval's probe scope, so a capped
+  baseline never claims full probe coverage. Explicit `--requests`
+  files over 100 probes are still rejected.
 
 ## Live AWS use (read-only product path)
 
