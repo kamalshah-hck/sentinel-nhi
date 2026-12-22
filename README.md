@@ -151,6 +151,46 @@ export SENTINEL_NHI_PROFILE=sentinel-nhi   # or =none in CloudShell / assumed-ro
 Use a read-only IAM role/profile in the monitored account. Never put
 root credentials or access keys in code, chat or this repository.
 
+## Scheduled refresh (FR-03/04/06, ≤15 minutes)
+
+`sentinel_nhi.scheduler` runs the read-only cycle on a timer: discovery
+scan, bounded CloudTrail Event History import (default last hour, ≤200
+events), then baseline drift recording. A single-instance lock prevents
+overlap, every cycle writes `data/scheduler-status.json` (status,
+duration, next due, per-step results, errors), and SIGTERM/SIGINT stop
+the loop gracefully after the current cycle. Exit codes: 0 complete,
+2 partial, 1 failed, 3 another instance is running.
+
+```bash
+export SENTINEL_NHI_PROJECT_ID=<12-digit account id>
+.venv/bin/python -m sentinel_nhi.scheduler --profile none            # loop, every 15 min
+.venv/bin/python -m sentinel_nhi.scheduler --once --profile none     # single cycle
+```
+
+The runner needs a host that stays up; it is not serverless-deployed by
+itself. Options:
+
+- **systemd** (loop mode):
+  ```ini
+  # /etc/systemd/system/sentinel-nhi-scheduler.service
+  [Unit]
+  Description=Sentinel-NHI scheduled refresh
+  After=network-online.target
+  [Service]
+  WorkingDirectory=/opt/sentinel-nhi
+  Environment=SENTINEL_NHI_PROJECT_ID=<12-digit account id>
+  Environment=SENTINEL_NHI_PROFILE=none
+  ExecStart=/opt/sentinel-nhi/.venv/bin/python -m sentinel_nhi.scheduler --interval-minutes 15
+  Restart=on-failure
+  [Install]
+  WantedBy=multi-user.target
+  ```
+- **cron** (single-cycle mode): `*/15 * * * * cd /opt/sentinel-nhi && SENTINEL_NHI_PROJECT_ID=<12-digit account id> .venv/bin/python -m sentinel_nhi.scheduler --once --profile none`
+- **EventBridge Scheduler**: schedule a target that starts a task/host
+  running `--once` (e.g. ECS task or SSM Run Command) every 15 minutes;
+  the runner still executes on that compute, with the read-only audit
+  role as its credentials.
+
 ## Lab harnesses (`sentinel_nhi/lab/`)
 
 `seed_*`, `check_*`, `setup_trail_lab`, `verify_*` and

@@ -1,0 +1,333 @@
+"""Scheduled refresh runner: discovery, activity import, baseline drift check.
+
+One cycle is the read-only product path on a timer (FR-03/04/06, refresh
+at most every 15 minutes):
+
+1. ``discovery.scan`` collects a fresh IAM inventory (STS account gate
+   unchanged) and ``discovery.save_inventory`` persists it.
+2. ``activity.import_history`` imports a bounded slice of CloudTrail
+   Event History (default: last hour, at most 200 events; ingest
+   deduplicates, so overlapping windows are safe).
+3. ``baseline.record_scan`` records the snapshot and runs drift checks
+   against approved baselines, with the fresh activity evidence linked.
+
+The runner itself is host software: it needs a machine (or container)
+that stays up — a systemd service/timer, cron, or an EventBridge
+Scheduler target that starts a task running ``--once``. It is not a
+serverless deployment by itself, and it never mutates AWS resources.
+
+A non-blocking ``flock`` on ``<data>/scheduler.lock`` guarantees a
+single instance per data directory; a second invocation exits 3
+without touching the status file owned by the running instance.
+Every cycle writes ``<data>/scheduler-status.json`` atomically.
+
+Exit codes: 0 complete, 2 partial collection, 1 failed cycle,
+3 another instance holds the lock. (argparse usage errors exit 2 by
+argparse convention, before any cycle runs.)
+"""
+
+import argparse
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+import fcntl
+import json
+from pathlib import Path
+import signal
+import threading
+import time
+
+from sentinel_nhi import paths
+
+DEFAULT_INTERVAL_MINUTES = 15
+MIN_INTERVAL_MINUTES = 1
+MAX_INTERVAL_MINUTES = 15  # FR-03/04/06: refresh at most every 15 minutes
+DEFAULT_ACTIVITY_HOURS = 1
+DEFAULT_ACTIVITY_LIMIT = 200
+STATUS_NAME = "scheduler-status.json"
+LOCK_NAME = "scheduler.lock"
+
+EXIT_COMPLETE = 0
+EXIT_FAILED = 1
+EXIT_PARTIAL = 2
+EXIT_LOCKED = 3
+
+
+def validate_interval(minutes):
+    """Interval guard: an integer cadence within the FR-03/04/06 bound."""
+    if isinstance(minutes, bool) or not isinstance(minutes, int):
+        raise ValueError("Interval must be a whole number of minutes.")
+    if not MIN_INTERVAL_MINUTES <= minutes <= MAX_INTERVAL_MINUTES:
+        raise ValueError(
+            f"Interval must be between {MIN_INTERVAL_MINUTES} and "
+            f"{MAX_INTERVAL_MINUTES} minutes (FR-03/04/06 refresh bound); "
+            f"got {minutes}.")
+    return minutes
+
+
+@dataclass
+class SchedulerConfig:
+    profile: str | None = None          # None/"none" handling in paths.profile
+    region: str | None = None
+    project_id: str | None = None       # expected account; env fallback in scan
+    data_dir: Path | None = None        # default: paths.data_dir() at run time
+    interval_minutes: int = DEFAULT_INTERVAL_MINUTES
+    activity_hours: int = DEFAULT_ACTIVITY_HOURS
+    activity_limit: int = DEFAULT_ACTIVITY_LIMIT
+
+    def __post_init__(self):
+        validate_interval(self.interval_minutes)
+        if not 1 <= self.activity_hours <= 168:
+            raise ValueError("Activity import window must be 1-168 hours.")
+        if not 1 <= self.activity_limit <= 200:
+            raise ValueError("Activity import limit must be 1-200 events.")
+        if self.data_dir is not None:
+            self.data_dir = Path(self.data_dir)
+
+    @property
+    def directory(self):
+        return self.data_dir if self.data_dir is not None else paths.data_dir()
+
+    @property
+    def status_path(self):
+        return self.directory / STATUS_NAME
+
+    @property
+    def lock_path(self):
+        return self.directory / LOCK_NAME
+
+
+@dataclass
+class Dependencies:
+    """Injectable step functions; defaults are the real product path."""
+
+    scan: object = None
+    save_inventory: object = None
+    import_history: object = None
+    record_scan: object = None
+    now: object = field(default=lambda: datetime.now(timezone.utc))
+    monotonic: object = field(default=time.monotonic)
+
+    def resolved(self):
+        if self.scan is None or self.save_inventory is None:
+            from sentinel_nhi.discovery import save_inventory, scan
+            self.scan = self.scan or scan
+            self.save_inventory = self.save_inventory or save_inventory
+        if self.import_history is None:
+            from sentinel_nhi.activity import import_history
+            self.import_history = import_history
+        if self.record_scan is None:
+            from sentinel_nhi.baseline import record_scan
+            self.record_scan = record_scan
+        return self
+
+
+class AlreadyRunning(Exception):
+    """Another scheduler instance holds the lock for this data directory."""
+
+
+class InstanceLock:
+    """Single-instance flock; held for the whole run, released on exit."""
+
+    def __init__(self, path):
+        self.path = Path(path)
+        self._handle = None
+
+    def __enter__(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        handle = self.path.open("a+")
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            handle.close()
+            raise AlreadyRunning(
+                f"Another scheduler instance holds {self.path}; not starting.") from exc
+        self._handle = handle
+        return self
+
+    def __exit__(self, *exc):
+        if self._handle is not None:
+            fcntl.flock(self._handle, fcntl.LOCK_UN)
+            self._handle.close()
+            self._handle = None
+        return False
+
+
+def _write_status(path, record):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(record, indent=2, default=str), encoding="utf-8")
+    temporary.replace(path)
+
+
+def _error(step, exc):
+    return {"step": step, "error": type(exc).__name__, "message": str(exc)[:500]}
+
+
+def run_cycle(config, deps=None, *, mode="once"):
+    """Run one refresh cycle and persist its status record. Returns the record."""
+    deps = (deps or Dependencies()).resolved()
+    directory = config.directory
+    started = deps.now()
+    started_mono = deps.monotonic()
+    record = {
+        "schema_version": 1,
+        "mode": mode,
+        "status": "failed",
+        "started_at": started.isoformat(),
+        "completed_at": None,
+        "duration_seconds": None,
+        "interval_minutes": config.interval_minutes,
+        "next_due_at": (started + timedelta(minutes=config.interval_minutes)).isoformat(),
+        "steps": {},
+        "errors": [],
+    }
+    inventory_path = directory / "inventory.json"
+    activity_db = directory / "activity.sqlite3"
+    baseline_db = directory / "baseline-monitor.sqlite3"
+    try:
+        snapshot = deps.scan(profile=config.profile, region=config.region,
+                             expected_project=config.project_id,
+                             activity_path=activity_db)
+        collection = snapshot.get("collection_status", "failed")
+        record["steps"]["discovery"] = {
+            "status": collection,
+            "identities": len(snapshot.get("identities", [])),
+            "errors": len(snapshot.get("errors", [])),
+        }
+        if collection == "failed":
+            record["errors"].append({"step": "discovery", "error": "CollectionFailed",
+                                     "message": "IAM inventory collection failed; "
+                                                "existing evidence preserved."})
+            return _finish(config, deps, record, started_mono)
+        deps.save_inventory(inventory_path, snapshot)
+
+        try:
+            activity = deps.import_history(config.profile, config.activity_hours,
+                                           config.activity_limit, snapshot, activity_db)
+            record["steps"]["activity"] = {
+                key: activity.get(key) for key in
+                ("accepted", "duplicates", "quarantined", "outside_scope", "matched_roles")
+            }
+        except Exception as exc:  # activity is evidence, not a cycle blocker
+            record["steps"]["activity"] = {"status": "failed"}
+            record["errors"].append(_error("activity", exc))
+
+        report = deps.record_scan(baseline_db, snapshot,
+                                  activity_path=activity_db, trigger="scheduler")
+        checks = report.get("checks", [])
+        record["steps"]["baseline"] = {
+            "state": report.get("state"),
+            "scan_version": report.get("scan_version"),
+            "checks": len(checks),
+            "drift_detected": sum(1 for check in checks
+                                  if check.get("check_status") == "drift_detected"),
+        }
+        if collection == "partial" or record["errors"]:
+            record["status"] = "partial"
+        else:
+            record["status"] = "complete"
+    except Exception as exc:
+        record["errors"].append(_error("cycle", exc))
+        record["status"] = "failed"
+    return _finish(config, deps, record, started_mono)
+
+
+def _finish(config, deps, record, started_mono):
+    record["completed_at"] = deps.now().isoformat()
+    record["duration_seconds"] = round(deps.monotonic() - started_mono, 3)
+    _write_status(config.status_path, record)
+    return record
+
+
+def exit_code(record):
+    return {"complete": EXIT_COMPLETE, "partial": EXIT_PARTIAL}.get(
+        record["status"], EXIT_FAILED)
+
+
+def run_once(config, deps=None):
+    """One cycle under the instance lock. Raises AlreadyRunning if locked."""
+    with InstanceLock(config.lock_path):
+        return run_cycle(config, deps, mode="once")
+
+
+def run_loop(config, deps=None, *, stop_event=None, max_cycles=None, emit=print):
+    """Cycle every interval_minutes until SIGTERM/SIGINT (or max_cycles).
+
+    The wait is measured from each cycle's start, so a slow cycle does
+    not drift the cadence; an overrun starts the next cycle immediately.
+    A stop signal during the wait exits promptly; during a cycle it
+    takes effect after that cycle finishes and its status is written.
+    Returns the last cycle record (or None if stopped before cycle one).
+    """
+    stop = stop_event if stop_event is not None else threading.Event()
+    deps = (deps or Dependencies()).resolved()
+    last = None
+    cycles = 0
+    with InstanceLock(config.lock_path):
+        while not stop.is_set():
+            cycle_started = deps.monotonic()
+            last = run_cycle(config, deps, mode="loop")
+            emit(json.dumps(last, default=str))
+            cycles += 1
+            if max_cycles is not None and cycles >= max_cycles:
+                break
+            wait = config.interval_minutes * 60 - (deps.monotonic() - cycle_started)
+            if wait > 0:
+                stop.wait(wait)
+    return last
+
+
+def _install_signal_handlers(stop):
+    def handler(signum, frame):  # noqa: ARG001 - signal signature
+        stop.set()
+    for name in ("SIGTERM", "SIGINT"):
+        signal.signal(getattr(signal, name), handler)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Sentinel-NHI scheduled refresh: discovery + activity "
+                    "import + baseline drift check (FR-03/04/06)")
+    parser.add_argument("--once", action="store_true",
+                        help="run a single cycle and exit (cron / EventBridge target)")
+    parser.add_argument("--interval-minutes", type=int,
+                        default=DEFAULT_INTERVAL_MINUTES,
+                        help=f"loop cadence, {MIN_INTERVAL_MINUTES}-{MAX_INTERVAL_MINUTES} "
+                             f"minutes (default {DEFAULT_INTERVAL_MINUTES})")
+    parser.add_argument("--profile", default=None,
+                        help="AWS profile, or none for ambient credentials "
+                             "(default: SENTINEL_NHI_PROFILE or sentinel-nhi)")
+    parser.add_argument("--region", default=None,
+                        help="AWS region (default: SENTINEL_NHI_REGION or ap-southeast-2)")
+    parser.add_argument("--project-id", default=None,
+                        help="Expected 12-digit account ID (default: SENTINEL_NHI_PROJECT_ID)")
+    parser.add_argument("--data-dir", type=Path, default=None,
+                        help="data directory (default: SENTINEL_NHI_DATA or ./data)")
+    parser.add_argument("--activity-hours", type=int, default=DEFAULT_ACTIVITY_HOURS,
+                        help="CloudTrail history window per cycle, 1-168 (default 1)")
+    parser.add_argument("--activity-limit", type=int, default=DEFAULT_ACTIVITY_LIMIT,
+                        help="max CloudTrail events per cycle, 1-200 (default 200)")
+    args = parser.parse_args(argv)
+    try:
+        config = SchedulerConfig(
+            profile=args.profile, region=args.region, project_id=args.project_id,
+            data_dir=args.data_dir, interval_minutes=args.interval_minutes,
+            activity_hours=args.activity_hours, activity_limit=args.activity_limit)
+    except ValueError as exc:
+        parser.exit(2, f"Scheduler configuration invalid: {exc}\n")
+    try:
+        if args.once:
+            record = run_once(config)
+            print(json.dumps(record, indent=2, default=str))
+            return exit_code(record)
+        stop = threading.Event()
+        _install_signal_handlers(stop)
+        record = run_loop(config, stop_event=stop)
+        return exit_code(record) if record else EXIT_COMPLETE
+    except AlreadyRunning as exc:
+        print(f"Scheduler not started: {exc}")
+        return EXIT_LOCKED
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
