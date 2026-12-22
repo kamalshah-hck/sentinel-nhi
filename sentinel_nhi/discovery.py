@@ -308,8 +308,12 @@ def scan(profile=None, region=None, expected_project=None, *, activity_path=None
         result["collection_status"] = "partial"
     from sentinel_nhi.effective_permissions import observed_resources, permission_sets
 
+    # Origin markers are stamped only here, after the STS account-match
+    # gate above, so report exports can label live vs synthetic vs
+    # unknown from metadata instead of guessing.
     snapshot = {"schema_version": 1, "project_id": caller["Account"], "region": region,
-                "started_at": started, **result}
+                "started_at": started, "synthetic": False,
+                "data_origin": "live_scan", **result}
     evidence = activity_path if activity_path is not None else SNAPSHOT.with_name("activity.sqlite3")
     try:
         snapshot["observed_resource_arns"] = observed_resources(evidence, expected_project, region)

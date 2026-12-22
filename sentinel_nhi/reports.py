@@ -79,7 +79,9 @@ def metadata(snapshot, scan, filters, version):
     }
 
 
-def findings_pdf(meta, rows):
+def findings_pdf(meta, rows, summary=()):
+    """Findings PDF; ``summary`` lines (audit bundle) render under the
+    matching-findings count, before the per-finding blocks."""
     from reportlab import __file__ as reportlab_path
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
@@ -129,6 +131,7 @@ def findings_pdf(meta, rows):
         paragraph(f"Engine {meta['engine_version']}  /  Lifecycle {meta['lifecycle_version']}  /  Risk {meta['risk_version']}", note),
         paragraph(f"Filters  /  {filters}"),
         paragraph(f"{len(rows)} matching findings"),
+        *[paragraph(line, note) for line in summary],
     ]
     if meta["coverage_errors"]:
         errors = ", ".join(f"{item.get('operation', 'Source')} ({item.get('code', 'unknown')})"

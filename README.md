@@ -219,6 +219,46 @@ for an app-only `docker compose up`, set it to your account ID — the
 dashboard does not call AWS, it only records the expected account
 for live entry points.
 
+### Audit report bundle
+
+`sentinel_nhi.report_bundle` exports one reviewable evidence bundle
+from the saved snapshot and stores — no AWS calls, no re-reconciling:
+`report.pdf` (findings with an inventory summary), `inventory.csv`
+(lifecycle, provisional flag, bounds-first risk), `findings.csv`, and
+`evidence-manifest.json` (snapshot provenance, identity/finding
+counts, coverage including recorded activity-coverage windows,
+engine/lifecycle/risk versions, SHA-256 + size of every other bundle
+file, and the honesty notes bounding what the bundle proves). The
+account ID is masked to `****last4` everywhere in the bundle.
+Data origin comes from snapshot metadata only: the demo is labelled
+`synthetic_demo`, a discovery scan stamps `live_scan`, and a snapshot
+with absent or conflicting markers is exported as `unknown` — never
+guessed as live. An existing bundle is refused without `--force`
+(the replacement is staged first, so a failed export keeps the old
+bundle), and output inside the data directory is refused. Exit
+codes: 0 ok, 1 refused (existing bundle), 2 usage/I/O error.
+
+```bash
+# Synthetic demo bundle (labelled synthetic_demo, zero AWS):
+python -m sentinel_nhi.demo --data-dir ./data
+python -m sentinel_nhi.report_bundle --data-dir ./data \
+  --output-dir ./exports --zip
+# -> exports/sentinel-nhi-audit-synthetic_demo-1111-<UTC date>/ + .zip
+
+# Live bundle: scan first (stamps live_scan after the STS account
+# gate; scheduler cycles do the same), refresh findings, then export:
+SENTINEL_NHI_PROFILE=none SENTINEL_NHI_PROJECT_ID=<12-digit account id> \
+  python -m sentinel_nhi.scheduler --once --profile none
+python -m sentinel_nhi.report_bundle --output-dir ./exports --zip
+# -> exports/sentinel-nhi-audit-live-<last4>-<UTC date>/ + .zip
+```
+
+`--snapshot PATH` exports a snapshot file other than
+`<data-dir>/inventory.json` (stores still come from `--data-dir`),
+and `--name NAME` overrides the dated default bundle name. Candidate
+policy drafts are deliberately not in the bundle; they stay
+human-reviewed and are exported per identity from the dashboard.
+
 ## Architecture (M1–M9)
 
 Modular monolith: FastAPI + Pydantic, HTML/JS workspace pages,
@@ -235,7 +275,7 @@ read-only AWS collection.
 | M6 Candidate policies | Subtractive least-privilege drafts gated on observation coverage (S3, DynamoDB, SQS, SNS, Lambda invoke, KMS, Secrets Manager read; exact resources only) | Replay live-verified: S3 20/20 pairs + SQS/SNS/Secrets/Lambda/KMS 25/25 pairs across two runs on shadow workloads (KMS key PendingDeletion 7-day after cleanup); drafts still human-reviewed |
 | M7 Risk scoring | Six-factor model, exact bounds, bounds-first band presentation | Implemented; band-stability defect mitigated by presentation, target still missed |
 | M8 Anomaly | Experimental anomaly evaluation, gated off by default | Experimental |
-| M9 Review & reports | Findings, suppression, webhook alerts, CSV/PDF reports | Locally verified |
+| M9 Review & reports | Findings, suppression, webhook alerts, CSV/PDF reports, audit report bundle export (PDF+CSV+hash manifest) | Locally verified |
 
 Identity types: T1 Lambda role, T2 ECS task role, T3 EC2 role,
 T4 IAM user with access keys and no console access, T5 OIDC-federated
