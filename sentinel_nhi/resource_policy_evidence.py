@@ -21,9 +21,12 @@ def read_policy(read, *, absent=()):
         return {"status": "unavailable", "code": "InvalidPolicyDocument"}
 
 
-def collect_resource_policies(lambda_client, kms, identities):
+def collect_resource_policies(lambda_client, kms, identities, *, region=None):
     records, errors = {}, []
-    functions = {item["arn"] for identity in identities for item in identity.get("lambda_workloads", [])}
+    # In multi-region scans each Region's Lambda client must only be
+    # asked about that Region's functions (bindings carry ``region``).
+    functions = {item["arn"] for identity in identities for item in identity.get("lambda_workloads", [])
+                 if region is None or item.get("region", region) == region}
     for arn in sorted(functions):
         records[arn] = read_policy(lambda: lambda_client.get_policy(FunctionName=arn),
                                    absent=("ResourceNotFoundException",))

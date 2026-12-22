@@ -9,7 +9,10 @@ from sentinel_nhi.schedules import summarize_schedules
 
 BINDING_FIELDS = {"lambda": ("lambda_workloads", "arn"), "ecs": ("ecs_workloads", "arn"),
                   "ec2": ("ec2_workloads", "instance_id"), "ecs_revision": ("ecs_definitions", "arn"),
-                  "ec2_template": ("ec2_launch_templates", "id"), "oidc": ("oidc_workloads", "arn")}
+                  "ecs_service": ("ecs_services", "arn"),
+                  "ec2_template": ("ec2_launch_templates", "id"),
+                  "ec2_instance_profile": ("ec2_instance_profiles", "arn"),
+                  "schedule": ("schedule_workloads", "arn"), "oidc": ("oidc_workloads", "arn")}
 HISTORY_NAME = "binding-history.sqlite3"
 
 
@@ -22,6 +25,7 @@ def read_bindings(identity, observed_at, *, live):
             state, period = summarize_schedules(schedules, item.get("schedule_reads_complete", False))
             yield {
                 "id": resource, "service": service, "label": name, "source": item["source"],
+                "region": item.get("region"), "target_arn": item.get("target_arn"),
                 "observed_at": observed_at, "live": live and item.get("live", True), "role_field": item.get("role_field"),
                 "session_name": name if service in {"lambda", "ecs", "ec2"} else None,
                 "service_arns": item.get("service_arns", []), "auto_scaling_groups": item.get("auto_scaling_groups", []), "schedule": state, "period_days": period, "schedules": schedules,
@@ -30,7 +34,14 @@ def read_bindings(identity, observed_at, *, live):
 
 
 def binding_key(binding):
-    return binding["service"], binding["id"], binding["role_field"]
+    # ``region``/``target_arn`` only distinguish multi-region and
+    # schedule bindings (e.g. the same EC2 instance ID in two
+    # Regions, or one rule targeting two resources under one role).
+    # Legacy single-region bindings keep their original 3-tuple key.
+    key = (binding["service"], binding["id"], binding["role_field"])
+    if binding.get("region") or binding.get("target_arn"):
+        key += (binding.get("region"), binding.get("target_arn"))
+    return key
 
 
 def identity_key(snapshot, identity):

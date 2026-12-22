@@ -63,7 +63,8 @@ def concrete_resources(snapshot, policies):
                 targets.add(binding["arn"])
         for binding in identity.get("ec2_workloads", []):
             if binding.get("instance_id"):
-                targets.add(f"arn:aws:ec2:{snapshot['region']}:{snapshot['project_id']}:instance/{binding['instance_id']}")
+                region = binding.get("region") or snapshot["region"]
+                targets.add(f"arn:aws:ec2:{region}:{snapshot['project_id']}:instance/{binding['instance_id']}")
     targets.update(f"arn:aws:s3:::{bucket}" for bucket in snapshot.get("bucket_policies", {}))
     for policy in policies:
         for statement in values(policy.get("Statement", [])):
