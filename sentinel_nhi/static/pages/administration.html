@@ -1,0 +1,29 @@
+<section class="panel work-panel hidden" id="admin-panel" aria-labelledby="admin-title">
+  <h2 id="admin-title">Administration</h2>
+  <details><summary>Workspace settings and audit</summary>
+    <form id="settings-form" class="work-form">
+      <label>AWS project<input name="project_id" readonly></label><label>Region<input name="region" readonly></label>
+      <label>Scan stale after (minutes)<input type="number" name="stale_minutes" min="5" max="1440" required></label>
+      <label>Alert retry delay (seconds)<input type="number" name="retry_seconds" min="30" max="3600" required></label>
+      <label>Protected operations, comma-separated<input name="protected_operations" placeholder="s3:GetObject"></label>
+      <label>Trusted deployer role ARNs, comma-separated<input name="trusted_deployers"></label>
+      <label>Trusted AWS account IDs, comma-separated<input name="trusted_accounts"></label>
+      <label>HTTPS webhook<input name="webhook" type="url" maxlength="1500"></label>
+      <label class="check"><input name="activity_enabled" type="checkbox">Use saved CloudTrail evidence</label>
+      <label class="check"><input name="experimental_enabled" type="checkbox">Show experimental analysis</label>
+      <label>Reason<input name="reason" maxlength="500" required></label><button class="primary">Save settings</button>
+    </form><pre id="admin-audit">Loading audit…</pre>
+  </details>
+  <details><summary>Dashboard users</summary>
+    <div id="admin-users"></div>
+    <form id="user-form" class="work-form">
+      <label>Username<input name="username" maxlength="40" required></label>
+      <label>New password (required for new user)<input type="password" name="password" autocomplete="new-password" maxlength="128"></label>
+      <label class="check"><input type="checkbox" name="Viewer">Viewer</label><label class="check"><input type="checkbox" name="Analyst">Analyst</label>
+      <label class="check"><input type="checkbox" name="Administrator">Administrator</label>
+      <label class="check"><input type="checkbox" name="enabled" checked>Enabled</label><button class="primary">Save user</button>
+    </form>
+  </details>
+  <p id="admin-message" class="small-note" role="status"></p>
+</section>
+<p id="admin-denied" class="notice hidden" role="status">Administrator access is required for this page.</p>

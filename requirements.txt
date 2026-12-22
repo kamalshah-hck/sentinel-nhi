@@ -1,0 +1,6 @@
+# Runtime dependencies (versions verified locally 2026-12-22, Python 3.12)
+fastapi==0.168.4
+uvicorn==0.58.0
+boto3==1.45.6
+pydantic==2.14.4
+reportlab==5.2.0

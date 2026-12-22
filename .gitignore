@@ -1,0 +1,30 @@
+# Local data and evidence (may contain account identifiers)
+data/
+*.sqlite3
+*.sqlite3-journal
+*-lab-test.json
+*-lab-inventory.json
+*-simulator-check.json
+lab-manifest.json
+lab-verification.json
+trail-monitor-config.json
+trail-monitor-status.json
+trail-lab-probe.json
+inventory-monitor-status.json
+
+# Secrets / environment
+.env
+*.pem
+*.key
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Synthetic demo output (regenerable: python -m sentinel_nhi.demo)
+demo-manifest.json
+risk-sensitivity-report.json
+inventory.json
