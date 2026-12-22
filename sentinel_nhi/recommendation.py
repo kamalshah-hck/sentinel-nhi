@@ -1,4 +1,9 @@
-"""Evidence gate and subtractive draft for an explicitly bounded S3 policy subset."""
+"""Evidence gate and subtractive draft for an explicitly bounded policy subset.
+
+Supported families: S3 objects, DynamoDB tables, SQS queues, SNS topics,
+Lambda functions, KMS keys and Secrets Manager secrets — exact resources
+only, removal only where verified observation coverage exists.
+"""
 
 from copy import deepcopy
 from dataclasses import dataclass
@@ -9,13 +14,24 @@ from sentinel_nhi.engine import S3_RESOURCE, wildcard
 from sentinel_nhi.effective_permissions import catalogue
 from sentinel_nhi.lifecycle import MINIMUM_DAYS, successful_use
 
-RULE_VERSION = "br-07-draft-v3"
+RULE_VERSION = "br-07-draft-v4"
 MAPPING_VERSION = "catalogue-and-exact-data-v2"
 S3_ACTIONS = {name: f"s3:{name.lower()}" for name in ("GetObject", "PutObject", "DeleteObject")}
 DYNAMODB_ACTIONS = {name: f"dynamodb:{name.lower()}" for name in
                     ("GetItem", "PutItem", "UpdateItem", "DeleteItem", "Query", "Scan")}
-DATA_ACTIONS = {"s3": S3_ACTIONS, "dynamodb": DYNAMODB_ACTIONS}
-SUPPORTED_ACTIONS = set(S3_ACTIONS.values()) | set(DYNAMODB_ACTIONS.values())
+SQS_ACTIONS = {name: f"sqs:{name.lower()}" for name in
+               ("SendMessage", "ReceiveMessage", "DeleteMessage", "GetQueueAttributes")}
+SNS_ACTIONS = {name: f"sns:{name.lower()}" for name in ("Publish",)}
+LAMBDA_ACTIONS = {name: f"lambda:{name.lower()}" for name in ("InvokeFunction",)}
+KMS_ACTIONS = {name: f"kms:{name.lower()}" for name in ("Decrypt", "Encrypt", "GenerateDataKey")}
+SECRETS_ACTIONS = {name: f"secretsmanager:{name.lower()}" for name in ("GetSecretValue",)}
+DATA_ACTIONS = {"s3": S3_ACTIONS, "dynamodb": DYNAMODB_ACTIONS, "sqs": SQS_ACTIONS,
+                "sns": SNS_ACTIONS, "lambda": LAMBDA_ACTIONS, "kms": KMS_ACTIONS,
+                "secretsmanager": SECRETS_ACTIONS}
+SUPPORTED_ACTIONS = {action for actions in DATA_ACTIONS.values() for action in actions.values()}
+# CloudTrail records these families as management events; S3/DynamoDB
+# object/item operations need data-event coverage.
+MANAGEMENT_EVENT_SERVICES = {"sqs", "sns", "lambda", "kms", "secretsmanager"}
 
 
 @dataclass(frozen=True)
@@ -29,6 +45,7 @@ class ObservationCoverage:
     data_buckets: frozenset[str] = frozenset()
     data_tables: frozenset[str] = frozenset()
     s3_prefixes: tuple[str, ...] = ()
+    data_resources: frozenset[str] = frozenset()  # exact ARNs with verified coverage (SQS/SNS/Lambda/KMS/Secrets)
 
 
 def blockers(coverage, required_days):
@@ -42,8 +59,9 @@ def blockers(coverage, required_days):
         reasons.append(f"A complete {days}-day activity window has not been verified.")
     if not coverage.policy_sources_complete:
         reasons.append("All relevant policy sources have not been verified together.")
-    if not (coverage.data_buckets or coverage.data_tables or coverage.s3_prefixes):
-        reasons.append("No S3 bucket or DynamoDB table has verified data-event coverage.")
+    if not (coverage.data_buckets or coverage.data_tables or coverage.s3_prefixes
+            or coverage.data_resources):
+        reasons.append("No resource has verified activity coverage for candidate drafting.")
     return reasons
 
 
@@ -63,8 +81,32 @@ def exact_table(resource):
     return None
 
 
+_EXACT_ARN = {
+    "sqs": ("sqs", ""), "sns": ("sns", ""), "lambda": ("lambda", "function:"),
+    "kms": ("kms", "key/"), "secretsmanager": ("secretsmanager", "secret:"),
+}
+
+
+def exact_arn(service, resource):
+    """Exact (wildcard-free) ARN for a supported non-S3/DynamoDB family."""
+    if not isinstance(resource, str) or any(t in resource for t in ("*", "?", "${")):
+        return None
+    expected_service, prefix = _EXACT_ARN[service]
+    parts = resource.split(":", 5)
+    if (len(parts) == 6 and parts[:2] == ["arn", "aws"] and parts[2] == expected_service
+            and parts[3] and parts[4].isdigit() and parts[5].startswith(prefix)
+            and len(parts[5]) > len(prefix)):
+        return resource
+    return None
+
+
 def scoped_resource(action, resource):
-    return exact_object(resource) if action.startswith("s3:") else exact_table(resource)
+    service = action.split(":", 1)[0]
+    if service == "s3":
+        return exact_object(resource)
+    if service == "dynamodb":
+        return exact_table(resource)
+    return exact_arn(service, resource) if service in _EXACT_ARN else None
 
 
 def covered_data(action, resource, coverage):
@@ -72,7 +114,9 @@ def covered_data(action, resource, coverage):
     if action.startswith("s3:"):
         return target is not None and (target in coverage.data_buckets or
                                        any(resource.startswith(prefix) for prefix in coverage.s3_prefixes))
-    return target in coverage.data_tables
+    if action.startswith("dynamodb:"):
+        return target in coverage.data_tables
+    return target is not None and target in coverage.data_resources
 
 
 def statement_grants(statement):
@@ -94,7 +138,7 @@ def observed_pairs(events, coverage):
     for event in events:
         service = (event.get("service") or "").removesuffix(".amazonaws.com")
         service_actions = DATA_ACTIONS.get(service)
-        if event.get("origin") != "s3_trail" or not service_actions or event.get("outcome") != "no_error_reported":
+        if event.get("origin") not in ("s3_trail", "event_history") or not service_actions or event.get("outcome") != "no_error_reported":
             continue
         try:
             at = datetime.fromisoformat(event["event_time"])
@@ -105,10 +149,9 @@ def observed_pairs(events, coverage):
         if not within:
             continue
         category = event.get("event_category")
-        if category == "Management":
-            continue
         action = service_actions.get(event.get("api"))
-        if category != "Data" or action is None:
+        expected = "Management" if service in MANAGEMENT_EVENT_SERVICES else "Data"
+        if category != expected or action is None:
             unresolved_actions.update(service_actions.values())
             continue
         resources = event.get("resources") or []
