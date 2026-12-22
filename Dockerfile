@@ -1,0 +1,46 @@
+# Sentinel-NHI deployment image: dashboard (default) or scheduler
+# (compose overrides the command). Python 3.12 matches requirements.txt,
+# whose pins were verified locally on 3.12.
+#
+# Honest status: this image has NOT been built in CI or on the
+# development VM (Docker is not installed there). Build and smoke-test
+# it on the deployment host first — see README "Deployment (Docker)".
+FROM python:3.12-slim-bookworm
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    SENTINEL_NHI_DATA=/data \
+    SENTINEL_NHI_PROFILE=none \
+    SENTINEL_NHI_REGION=ap-southeast-2
+
+WORKDIR /app
+
+# Dependencies first so code changes do not bust the pip layer.
+COPY requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Application package only: tests/, docs/ and client-onboarding/ are
+# excluded via .dockerignore and are not copied into the image.
+COPY sentinel_nhi ./sentinel_nhi
+
+# Non-root runtime user. /data is the named-volume mount point; creating
+# it owned by the runtime user makes a fresh named volume writable.
+RUN groupadd --system --gid 10001 sentinel \
+    && useradd --system --uid 10001 --gid sentinel --no-create-home sentinel \
+    && mkdir -p /data \
+    && chown sentinel:sentinel /data
+USER sentinel
+
+EXPOSE 8791
+
+# /health is unauthenticated by design (status only, no data). The
+# Host header is 127.0.0.1, which the app's TrustedHost allowlist
+# always permits, regardless of SENTINEL_NHI_ALLOWED_HOSTS.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8791/health', timeout=4)"]
+
+# Dashboard by default. Inside the container it must bind 0.0.0.0;
+# compose publishes it on the host's 127.0.0.1 only (see
+# docker-compose.yml) — put TLS in front before any wider exposure.
+CMD ["python", "-m", "sentinel_nhi", "--host", "0.0.0.0", "--port", "8791"]

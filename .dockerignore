@@ -1,0 +1,26 @@
+# Keep the image lean and free of local data/secrets. The Dockerfile
+# copies only requirements.txt and sentinel_nhi/ explicitly; this file
+# is defence in depth so nothing below can enter the build context.
+.git
+.gitignore
+.github
+data/
+.venv/
+venv/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+# Tests and docs are not needed at runtime; run tests on the host/CI
+# from a source checkout (requirements-dev.txt), not in this image.
+tests/
+docs/
+client-onboarding/
+requirements-dev.txt
+*.sqlite3
+*.sqlite3-journal
+.env
+*.pem
+*.key
+*.md
+!README.md

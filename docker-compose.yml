@@ -1,0 +1,92 @@
+# Sentinel-NHI deployment: dashboard + optional scheduled refresh.
+#
+#   docker compose up --build
+#       Dashboard only, on http://127.0.0.1:8791 (host loopback only).
+#       Works with the labelled synthetic demo; calls no AWS APIs.
+#
+#   SENTINEL_NHI_PROJECT_ID=<12-digit account id> \
+#     docker compose --profile live up --build
+#       Dashboard + scheduler. The scheduler runs the read-only cycle
+#       (discovery, CloudTrail history import, drift check) every
+#       SENTINEL_NHI_INTERVAL_MINUTES (default 15, validated 1-15).
+#       It needs AWS credentials via the ambient chain
+#       (SENTINEL_NHI_PROFILE=none): an EC2/ECS task role, or a
+#       read-only audit role assumed by the host. No keys in this file.
+#
+# Both services share the sentinel-data named volume (/data in the
+# container): inventory, SQLite stores, scheduler status/lock. The
+# scheduler's single-instance flock makes a second scheduler safe
+# (it exits 3), but run only one.
+#
+# Honest status: not built in CI or on the development VM (no Docker
+# there). Build + smoke-test on the deployment host — see README.
+
+x-sentinel: &sentinel
+  build:
+    context: .
+    dockerfile: Dockerfile
+  image: sentinel-nhi:local
+  restart: unless-stopped
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  volumes:
+    - sentinel-data:/data
+  environment: &sentinel-env
+    SENTINEL_NHI_DATA: /data
+    # Ambient credential chain (task role / assumed audit role).
+    # Override only if the host really has a named profile mounted.
+    SENTINEL_NHI_PROFILE: ${SENTINEL_NHI_PROFILE:-none}
+    SENTINEL_NHI_REGION: ${SENTINEL_NHI_REGION:-ap-southeast-2}
+    # Extra Host headers the dashboard accepts (comma-separated),
+    # e.g. your reverse-proxy hostname. Loopback always allowed.
+    SENTINEL_NHI_ALLOWED_HOSTS: ${SENTINEL_NHI_ALLOWED_HOSTS:-}
+
+services:
+  app:
+    <<: *sentinel
+    environment:
+      <<: *sentinel-env
+      # The dashboard itself never calls AWS, so the account ID is
+      # optional here (demo/local use). Live entry points still
+      # refuse to run without it.
+      SENTINEL_NHI_PROJECT_ID: ${SENTINEL_NHI_PROJECT_ID:-}
+    ports:
+      # Host loopback only. For remote access put a TLS reverse
+      # proxy in front (NFR-SEC) and set SENTINEL_NHI_ALLOWED_HOSTS
+      # to the public hostname; do not publish 0.0.0.0 directly.
+      - "127.0.0.1:${SENTINEL_NHI_HOST_PORT:-8791}:8791"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8791/health', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+
+  scheduler:
+    <<: *sentinel
+    profiles: ["live"]
+    environment:
+      <<: *sentinel-env
+      # Required, no default: the scheduler must never scan an
+      # account the operator did not name explicitly. Compose fails
+      # fast if this is unset when the live profile is enabled.
+      SENTINEL_NHI_PROJECT_ID: ${SENTINEL_NHI_PROJECT_ID:?Set SENTINEL_NHI_PROJECT_ID to the expected 12-digit AWS account ID}
+    command:
+      - python
+      - -m
+      - sentinel_nhi.scheduler
+      - --profile
+      - none
+      - --interval-minutes
+      - "${SENTINEL_NHI_INTERVAL_MINUTES:-15}"
+    # No HTTP server in this container; disable the image healthcheck.
+    healthcheck:
+      disable: true
+
+volumes:
+  sentinel-data:

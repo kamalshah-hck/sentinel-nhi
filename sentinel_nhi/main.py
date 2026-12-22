@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from sentinel_nhi import baseline, findings, reports
+from sentinel_nhi import baseline, findings, paths, reports
 from sentinel_nhi.dashboard_api import analyst_mutation, guard, read_inventory, require, router
 from sentinel_nhi.directory import baseline_evidence, directory_rows, identity_evidence, risk_baseline_checks, scan_age
 
@@ -37,7 +37,7 @@ from sentinel_nhi.workspace_pages import PAGES, render_page
 app = FastAPI(title="Sentinel-NHI", version="0.1.0", docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(router)
 app.middleware("http")(guard)
-app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=paths.allowed_hosts())
 
 
 def workspace_page(request: Request):

@@ -84,6 +84,7 @@ To create the demo admin non-interactively, set
 | `SENTINEL_NHI_PROJECT_ID` | Expected 12-digit AWS account ID for live entry points; required before any live run | — (no default) |
 | `SENTINEL_NHI_PROFILE` | AWS CLI profile for live discovery; `none` = ambient credentials (CloudShell, EC2/ECS task role, assumed audit role) | `sentinel-nhi` |
 | `SENTINEL_NHI_REGION` | AWS region for live discovery | `ap-southeast-2` |
+| `SENTINEL_NHI_ALLOWED_HOSTS` | Extra dashboard Host headers (comma-separated), e.g. a reverse-proxy hostname; loopback always allowed | loopback only |
 | `SENTINEL_NHI_ENABLE_M8` | Enable experimental anomaly module | off |
 | `SENTINEL_NHI_LIVE_AWS` | Lab-harness live-AWS confirmation (`1`) | off |
 
@@ -98,6 +99,81 @@ No account ID, credential or secret is hardcoded. The dashboard binds
 to localhost by default; session cookies are `Secure` only on HTTPS,
 which is appropriate for local use — put it behind TLS before any
 non-local deployment.
+
+## Deployment (Docker)
+
+`Dockerfile` + `docker-compose.yml` package the dashboard and the
+scheduled-refresh runner as one image (Python 3.12 slim, non-root
+user, read-only root filesystem, `/tmp` tmpfs, all capabilities
+dropped). **Honest status: the image has not been built in CI or on
+the development VM (Docker is not installed there)** — the packaging
+is statically tested (`tests/test_deployment_packaging.py`), but you
+must build and smoke-test it on the deployment host:
+
+```bash
+docker compose build
+docker compose up -d            # dashboard: http://127.0.0.1:8791
+curl -fsS http://127.0.0.1:8791/health
+docker compose ps               # app should report (healthy)
+```
+
+First run on an empty data volume has no inventory or admin yet.
+Seed the labelled synthetic demo (zero AWS), or run a live discovery
+first and then create the Administrator:
+
+```bash
+# Synthetic demo admin (local/demo only; choose your own password):
+SENTINEL_NHI_DEMO_ADMIN_PASSWORD='<choose-one>' \
+  docker compose run --rm -e SENTINEL_NHI_DEMO_ADMIN_PASSWORD app \
+  python -m sentinel_nhi.demo
+
+# Live instead: discovery under ambient credentials, then admin setup
+# (interactive prompts; answer yes to Analyst):
+SENTINEL_NHI_PROJECT_ID=<12-digit account id> \
+  docker compose run --rm -e SENTINEL_NHI_PROJECT_ID app \
+  python -m sentinel_nhi.discovery
+docker compose run --rm app python -m sentinel_nhi.access
+```
+
+Scheduled refresh (read-only discovery + CloudTrail history import +
+drift check, every 15 minutes by default, validated 1–15) runs as a
+second service behind the `live` profile:
+
+```bash
+SENTINEL_NHI_PROJECT_ID=<12-digit account id> \
+  docker compose --profile live up -d --build
+docker compose logs -f scheduler
+```
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `SENTINEL_NHI_PROJECT_ID` | Expected 12-digit AWS account ID. **Required, no default, for the scheduler** — Compose fails fast without it, so a scan can never silently target the wrong account. Optional for the dashboard alone (it never calls AWS; demo/local use). | — |
+| `SENTINEL_NHI_PROFILE` | `none` = ambient credential chain (EC2/ECS task role or assumed read-only audit role). The scheduler command also pins `--profile none`. No AWS keys belong in the compose file. | `none` |
+| `SENTINEL_NHI_REGION` | AWS region for live discovery | `ap-southeast-2` |
+| `SENTINEL_NHI_INTERVAL_MINUTES` | Scheduler cadence (FR-03/04/06 bound) | `15` |
+| `SENTINEL_NHI_HOST_PORT` | Host port for the dashboard | `8791` |
+| `SENTINEL_NHI_ALLOWED_HOSTS` | Extra accepted Host headers (your proxy hostname) | loopback only |
+
+Both services share the `sentinel-data` named volume mounted at
+`/data` (inventory, SQLite stores, `scheduler-status.json`, the
+single-instance lock). Back it up like any database volume; deleting
+it deletes the deployment's state. The scheduler's flock means a
+second scheduler instance exits 3 rather than double-scanning, but
+run only one. On a laptop without ambient AWS credentials the
+scheduler cannot scan — that is expected; use CloudShell/a task role
+for live cycles, or the demo for local evaluation.
+
+The dashboard port is published on the host's **127.0.0.1 only**.
+For any non-local access, put a TLS reverse proxy in front (NFR-SEC:
+session cookies are `Secure` only on HTTPS), set
+`SENTINEL_NHI_ALLOWED_HOSTS` to the public hostname, and keep the
+container port itself unpublished beyond loopback. Do not change the
+bind to `0.0.0.0` on an untrusted network.
+
+Note: if your Compose version demands `SENTINEL_NHI_PROJECT_ID` even
+for an app-only `docker compose up`, set it to your account ID — the
+dashboard does not call AWS, it only records the expected account
+for live entry points.
 
 ## Architecture (M1–M9)
 

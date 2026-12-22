@@ -55,3 +55,25 @@ def profile(explicit=None):
 
 def region(explicit=None):
     return explicit or os.environ.get("SENTINEL_NHI_REGION", "").strip() or DEFAULT_REGION
+
+
+DEFAULT_ALLOWED_HOSTS = ("127.0.0.1", "localhost")
+
+
+def allowed_hosts(explicit=None):
+    """Host headers the dashboard accepts (TrustedHost allowlist).
+
+    Loopback only by default, matching local use. A deployment behind
+    a TLS reverse proxy sets SENTINEL_NHI_ALLOWED_HOSTS to its public
+    hostname(s), comma-separated; loopback stays allowed so container
+    healthchecks against 127.0.0.1 keep working. This is a Host-header
+    guard, not authentication — auth is unchanged.
+    """
+    raw = explicit if explicit is not None else os.environ.get(
+        "SENTINEL_NHI_ALLOWED_HOSTS", "")
+    extra = [host.strip() for host in raw.split(",") if host.strip()]
+    hosts = list(DEFAULT_ALLOWED_HOSTS)
+    for host in extra:
+        if host not in hosts:
+            hosts.append(host)
+    return hosts
