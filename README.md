@@ -163,6 +163,50 @@ run only one. On a laptop without ambient AWS credentials the
 scheduler cannot scan — that is expected; use CloudShell/a task role
 for live cycles, or the demo for local evaluation.
 
+### Backup and restore
+
+`sentinel_nhi.backup` archives the whole data directory —
+`inventory.json`, the SQLite stores, `scheduler-status.json`, evidence
+JSON — into one zip with a `manifest.json` recording the creation
+time, engine version, a synthetic/live hint from the snapshot
+(account ID masked), and the SHA-256 + size of every file
+(NFR-REL-05). SQLite databases are snapshotted through the sqlite3
+online backup API, so a running scheduler cannot tear a database
+image; lock/temp files and WAL sidecars are excluded. For an exact
+point-in-time archive across files, stop the writers first — hash
+verification proves the archive is unaltered since creation, it is
+not a signature.
+
+```bash
+python -m sentinel_nhi.backup create                 # ./sentinel-nhi-backup-<UTC>.zip
+python -m sentinel_nhi.backup verify backup.zip      # hashes vs manifest
+python -m sentinel_nhi.backup restore backup.zip     # refuses a non-empty target
+python -m sentinel_nhi.backup restore backup.zip --force
+```
+
+`--data-dir` overrides `SENTINEL_NHI_DATA` on create/restore; create
+refuses an `--output` inside the data directory, and restore verifies
+first, rejects path-traversal entries, and extracts to a temp
+directory before swapping in. Exit codes: 0 ok, 1 verification failed
+or restore refused, 2 usage/I/O error.
+
+For the Docker volume, run it as a one-off container with a host
+directory mounted for the archive (the volume itself stays the
+source/target at `/data`):
+
+```bash
+mkdir -p backups
+docker compose run --rm -v "$PWD/backups:/backups" app \
+  python -m sentinel_nhi.backup create --data-dir /data \
+  --output /backups/sentinel-nhi-backup.zip
+# restore into the volume (stop app+scheduler first):
+docker compose down
+docker compose run --rm -v "$PWD/backups:/backups" app \
+  python -m sentinel_nhi.backup restore /backups/sentinel-nhi-backup.zip \
+  --data-dir /data --force
+docker compose up -d
+```
+
 The dashboard port is published on the host's **127.0.0.1 only**.
 For any non-local access, put a TLS reverse proxy in front (NFR-SEC:
 session cookies are `Secure` only on HTTPS), set
