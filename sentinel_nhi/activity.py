@@ -1,4 +1,18 @@
-"""Import CloudTrail activity into the local development evidence store."""
+"""Import CloudTrail activity into the local development evidence store.
+
+Every import also persists per-identity activity-coverage windows
+(``activity_coverage`` table): which source was observed, for what
+window, whether that observation is complete for its declared scope,
+how many events were seen for the identity, and when it was recorded.
+Lifecycle classification (FR-15) treats an Orphan as definitive only
+when complete coverage windows union-cover the whole required
+observation window; anything else stays provisional with the reason
+recorded here. Coverage is never upgraded beyond what the source
+query semantics support: a replayed file or a single trail log object
+is incomplete, a filtered or limit-truncated Event History query is
+incomplete, and an unfiltered, untruncated Event History query is
+complete only for its management-event scope (disclosed in ``scope``).
+"""
 
 import argparse
 from contextlib import closing
@@ -34,7 +48,25 @@ CREATE TABLE IF NOT EXISTS imports (
     id INTEGER PRIMARY KEY, origin TEXT NOT NULL, source TEXT NOT NULL,
     completed_at TEXT NOT NULL, summary TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS activity_coverage (
+    id INTEGER PRIMARY KEY, project TEXT NOT NULL, region TEXT NOT NULL,
+    identity_arn TEXT NOT NULL, identity_id TEXT, origin TEXT NOT NULL,
+    source TEXT NOT NULL, window_start TEXT, window_end TEXT,
+    status TEXT NOT NULL, reason TEXT NOT NULL, scope TEXT NOT NULL,
+    events_seen INTEGER NOT NULL, recorded_at TEXT NOT NULL, detail TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS coverage_by_identity
+    ON activity_coverage (project, region, identity_arn, window_start);
 """
+COVERAGE_STATUSES = ("complete", "incomplete")
+# Why a bare ingest (no caller-declared window) cannot claim completeness.
+DEFAULT_COVERAGE_REASONS = {
+    "file_replay": "A replayed log file does not establish continuous coverage of any window.",
+    "s3_trail": "A single trail log object does not establish continuous coverage; "
+                "missing objects cannot be detected from the listing alone.",
+    "event_queue": "Queued policy-change messages do not establish continuous activity coverage.",
+    "event_history": "Event History import without a declared query window.",
+}
 ACTION_CANDIDATES = {
     "s3.amazonaws.com": {"GetObject": "s3:GetObject", "PutObject": "s3:PutObject", "DeleteObject": "s3:DeleteObject"},
     "dynamodb.amazonaws.com": {"GetItem": "dynamodb:GetItem", "PutItem": "dynamodb:PutItem"},
@@ -50,6 +82,195 @@ def utc_time(value):
     if parsed.tzinfo is None:
         raise ValueError("Event time requires a time zone.")
     return parsed.astimezone(timezone.utc).isoformat(timespec="microseconds")
+
+
+def _coverage_time(value):
+    """Normalize a datetime/ISO string to UTC ISO, or None."""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            raise ValueError("Coverage window times require a time zone.")
+        return value.astimezone(timezone.utc).isoformat(timespec="microseconds")
+    return utc_time(value)
+
+
+def _validate_coverage(window_start, window_end, status):
+    if status not in COVERAGE_STATUSES:
+        raise ValueError(f"Coverage status must be one of {COVERAGE_STATUSES}.")
+    if status == "complete" and (window_start is None or window_end is None):
+        raise ValueError("Complete coverage requires both window bounds.")
+    if window_start is not None and window_end is not None and window_start > window_end:
+        raise ValueError("Coverage window start must not be after its end.")
+
+
+def _write_coverage(db, inventory, *, origin, source, window_start, window_end,
+                    status, reason, scope, events_by_identity, detail, recorded_at):
+    """Insert one coverage row per inventory identity. Caller owns the txn."""
+    project, region = inventory["project_id"], inventory["region"]
+    rows = 0
+    for identity in inventory.get("identities", []):
+        arn = identity.get("arn")
+        if not isinstance(arn, str) or not arn:
+            continue
+        stable_id = identity.get("role_id") or identity.get("user_id")
+        db.execute("""
+            INSERT INTO activity_coverage
+                (project, region, identity_arn, identity_id, origin, source,
+                 window_start, window_end, status, reason, scope,
+                 events_seen, recorded_at, detail)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (project, region, arn, stable_id, origin, source,
+              window_start, window_end, status, reason, scope,
+              int(events_by_identity.get(arn, 0)), recorded_at,
+              json.dumps(detail)))
+        rows += 1
+    return {"status": status, "reason": reason, "scope": scope,
+            "window_start": window_start, "window_end": window_end,
+            "origin": origin, "source": source, "rows": rows,
+            "recorded_at": recorded_at}
+
+
+def record_coverage(path, inventory, *, origin, source, window_start, window_end,
+                    status, reason="", scope="declared", events_by_identity=None,
+                    detail=None, recorded_at=None):
+    """Persist a coverage window for every identity in ``inventory``.
+
+    This is the writer behind operator-declared coverage (for example a
+    trail whose continuous logging was verified out of band) and the
+    synthetic demo fixture. ``status="complete"`` requires both window
+    bounds; the declaration, its source and its reason are stored
+    verbatim so a definitive Orphan can always be traced to who/what
+    claimed completeness. Creates the coverage table on old databases
+    (migration is additive; existing events are untouched).
+    """
+    window_start, window_end = _coverage_time(window_start), _coverage_time(window_end)
+    _validate_coverage(window_start, window_end, status)
+    recorded = _coverage_time(recorded_at) or \
+        datetime.now(timezone.utc).isoformat(timespec="microseconds")
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executescript(SCHEMA)
+        return _write_coverage(
+            db, inventory, origin=origin, source=source,
+            window_start=window_start, window_end=window_end, status=status,
+            reason=reason, scope=scope,
+            events_by_identity=events_by_identity or {},
+            detail=detail or {}, recorded_at=recorded)
+
+
+def coverage_for(path, project, region, identity_arn, identity_id, start, end):
+    """Merged complete-coverage assessment for one identity and window.
+
+    Complete-status rows for this identity (matching stable ID when
+    known) are unioned; the window is complete only when the union
+    covers ``[start, end]`` with no gap. Missing file/table (old
+    database), short coverage, gaps and incomplete-only rows all
+    return ``complete=False`` with a specific reason — never a guess.
+    """
+    start, end = _coverage_time(start), _coverage_time(end)
+    required_days = round(
+        (datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds() / 86400, 3)
+    result = {"complete": False, "required_window_days": required_days,
+              "covered_days": 0.0, "gaps": [], "sources": [], "scopes": [],
+              "complete_windows": 0, "incomplete_windows": 0,
+              "reason": "No activity-coverage records exist for this identity."}
+    path = Path(path)
+    if not path.is_file():
+        result["reason"] = "No activity evidence store exists yet."
+        return result
+    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                          "AND name='activity_coverage'").fetchone():
+            result["reason"] = ("The activity store predates coverage recording; "
+                                "run an activity import to start recording coverage.")
+            return result
+        rows = db.execute("""
+            SELECT origin, source, window_start, window_end, status, reason, scope
+            FROM activity_coverage
+            WHERE project = ? AND region = ? AND identity_arn = ?
+              AND (? IS NULL OR identity_id IS NULL OR identity_id = ?)
+            ORDER BY window_start, id
+        """, (project, region, identity_arn, identity_id, identity_id)).fetchall()
+    if not rows:
+        return result
+    intervals, incomplete_reasons = [], []
+    for origin, source, win_start, win_end, status, reason, scope in rows:
+        if status == "complete" and win_start and win_end:
+            intervals.append((max(win_start, start), min(win_end, end), origin, scope))
+            result["complete_windows"] += 1
+        else:
+            result["incomplete_windows"] += 1
+            if reason and reason not in incomplete_reasons:
+                incomplete_reasons.append(reason)
+    intervals = sorted(item for item in intervals if item[0] <= item[1])
+    merged = []
+    for win_start, win_end, origin, scope in intervals:
+        if merged and win_start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], win_end),
+                          merged[-1][2] | {origin}, merged[-1][3] | {scope})
+        else:
+            merged.append((win_start, win_end, {origin}, {scope}))
+    covered_seconds, cursor = 0.0, start
+    for win_start, win_end, origins, scopes in merged:
+        if win_start > cursor:
+            result["gaps"].append({"start": cursor, "end": win_start})
+        covered_seconds += (datetime.fromisoformat(win_end)
+                            - datetime.fromisoformat(win_start)).total_seconds()
+        cursor = max(cursor, win_end)
+        result["sources"] = sorted(set(result["sources"]) | origins)
+        result["scopes"] = sorted(set(result["scopes"]) | scopes)
+    if cursor < end:
+        result["gaps"].append({"start": cursor, "end": end})
+    result["covered_days"] = round(covered_seconds / 86400, 3)
+    result["gaps"] = result["gaps"][:5]
+    if merged and not result["gaps"]:
+        result["complete"] = True
+        result["reason"] = ("Complete activity coverage "
+                            f"({', '.join(result['scopes']) or 'declared scope'}) "
+                            f"covers the full {required_days:g}-day observation window.")
+    elif not intervals:
+        result["reason"] = ("Only incomplete activity coverage is recorded for this "
+                            "identity: " + " ".join(incomplete_reasons[:2]))
+    else:
+        result["reason"] = (
+            f"Complete activity coverage covers {result['covered_days']:g} of "
+            f"{required_days:g} required days; "
+            f"{len(result['gaps'])} gap(s) remain in the observation window.")
+    return result
+
+
+def coverage_summary(path, *, scope=None):
+    """Aggregate coverage status for the CLI/status surface (read-only)."""
+    path = Path(path)
+    empty = {"identities": 0, "windows": 0, "complete_windows": 0,
+             "incomplete_windows": 0, "earliest_window_start": None,
+             "latest_window_end": None, "last_recorded_at": None, "by_origin": {}}
+    if not path.is_file():
+        return {**empty, "note": "No activity evidence store exists yet."}
+    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                          "AND name='activity_coverage'").fetchone():
+            return {**empty, "note": "The activity store predates coverage recording; "
+                                     "the next import migrates it."}
+        where = " WHERE project=? AND region=?" if scope else ""
+        parameters = scope or ()
+        row = db.execute(f"""
+            SELECT COUNT(DISTINCT identity_arn), COUNT(*),
+                   SUM(status='complete'), SUM(status='incomplete'),
+                   MIN(window_start), MAX(window_end), MAX(recorded_at)
+            FROM activity_coverage{where}
+        """, parameters).fetchone()
+        by_origin = {origin: {"windows": count, "complete": complete}
+                     for origin, count, complete in db.execute(f"""
+                         SELECT origin, COUNT(*), SUM(status='complete')
+                         FROM activity_coverage{where} GROUP BY origin
+                     """, parameters)}
+    return {"identities": row[0] or 0, "windows": row[1] or 0,
+            "complete_windows": row[2] or 0, "incomplete_windows": row[3] or 0,
+            "earliest_window_start": row[4], "latest_window_end": row[5],
+            "last_recorded_at": row[6], "by_origin": by_origin}
 
 
 def decode_record(record):
@@ -139,7 +360,17 @@ def normalize(record, project, region, roles, users=None):
     }
 
 
-def ingest(path, records, inventory, *, origin, source):
+def ingest(path, records, inventory, *, origin, source, coverage=None):
+    """Ingest records and persist the per-identity coverage window.
+
+    ``coverage`` declares what this import observed:
+    ``{window_start, window_end, status, reason, scope}``. Callers that
+    cannot establish completeness (file replay, single trail object,
+    event queue) omit it and get an incomplete row spanning the
+    observed event times. A complete declaration is downgraded to
+    incomplete if any record was quarantined, because a quarantined
+    record might have been this identity's use.
+    """
     project, region = inventory["project_id"], inventory["region"]
     roles = {role["arn"]: role for role in inventory["identities"]
              if role["kind"] == "role" and role.get("types")}
@@ -147,6 +378,7 @@ def ingest(path, records, inventory, *, origin, source):
              if user["kind"] == "iam_user" and user.get("types") == ["T4"]}
     now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
     totals = dict(accepted=0, duplicates=0, quarantined=0, outside_scope=0, matched_roles=0)
+    events_by_identity, observed_times = {}, []
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path)) as db, db:
         db.executescript(SCHEMA)
@@ -161,6 +393,10 @@ def ingest(path, records, inventory, *, origin, source):
             if event is None:
                 totals["outside_scope"] += 1
                 continue
+            observed_times.append(event["event_time"])
+            if event.get("identity_arn"):
+                events_by_identity[event["identity_arn"]] = \
+                    events_by_identity.get(event["identity_arn"], 0) + 1
             event.update(origin=origin, source=source, ingested_at=now)
             cursor = db.execute("""
                 INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -170,7 +406,27 @@ def ingest(path, records, inventory, *, origin, source):
             totals["matched_roles"] += bool(cursor.rowcount and event["role_arn"])
         db.execute("INSERT INTO imports (origin, source, completed_at, summary) VALUES (?, ?, ?, ?)",
                    (origin, source, now, json.dumps(totals)))
-    return {"origin": origin, "source": source, "records": len(records), **totals}
+        declared = coverage or {}
+        window_start = _coverage_time(declared.get("window_start")) or \
+            (min(observed_times) if observed_times else None)
+        window_end = _coverage_time(declared.get("window_end")) or \
+            (max(observed_times) if observed_times else None)
+        status = declared.get("status", "incomplete")
+        reason = declared.get("reason") or DEFAULT_COVERAGE_REASONS.get(
+            origin, "This import does not establish continuous activity coverage.")
+        if status == "complete" and totals["quarantined"]:
+            status = "incomplete"
+            reason = (f"{totals['quarantined']} record(s) were quarantined during "
+                      "import, so coverage of the window is not complete.")
+        _validate_coverage(window_start, window_end, status)
+        coverage_row = _write_coverage(
+            db, inventory, origin=origin, source=source,
+            window_start=window_start, window_end=window_end, status=status,
+            reason=reason, scope=declared.get("scope", origin),
+            events_by_identity=events_by_identity,
+            detail={"records": len(records), **totals}, recorded_at=now)
+    return {"origin": origin, "source": source, "records": len(records),
+            **totals, "coverage": coverage_row}
 
 
 def read_log(stream):
@@ -232,6 +488,7 @@ def import_s3(s3, bucket, prefix, limit, inventory, db_path):
                 continue
             if attempted == limit:
                 results["limit_reached"] = True
+                results["coverage"] = _s3_coverage(results)
                 return results
             attempted += 1
             try:
@@ -247,7 +504,49 @@ def import_s3(s3, bucket, prefix, limit, inventory, db_path):
                 results[field] += imported[field]
             results["imported_objects"] += 1
             checkpoints.add(source)
+    results["coverage"] = _s3_coverage(results)
     return results
+
+
+def _s3_coverage(results):
+    # Per-object coverage rows were written by ingest; a trail listing
+    # alone never proves continuous coverage (missing objects are
+    # undetectable without digest validation), so the aggregate stays
+    # incomplete until an operator declares a verified window.
+    return {
+        "status": "incomplete", "origin": "s3_trail",
+        "reason": DEFAULT_COVERAGE_REASONS["s3_trail"],
+        "objects_imported": results["imported_objects"],
+        "objects_skipped": results["skipped_objects"],
+        "failures": len(results["failures"]),
+        "limit_reached": results["limit_reached"],
+    }
+
+
+def history_coverage_declaration(hours, limit, records_seen, event_name, end):
+    """Coverage claim for one Event History query, honestly bounded.
+
+    Complete only for an unfiltered query that returned fewer records
+    than the limit (at the limit, truncation is indistinguishable from
+    an exact fit). Even then the scope is management events only:
+    Event History does not contain data-plane events, and that limit
+    travels with the record instead of being silently dropped.
+    """
+    start = end - timedelta(hours=hours)
+    if event_name:
+        status = "incomplete"
+        reason = (f"Event History query was filtered to {event_name}; "
+                  "other activity in the window was not observed.")
+    elif records_seen >= limit:
+        status = "incomplete"
+        reason = (f"Event History query returned {records_seen} records at the "
+                  f"limit of {limit}; the window may be truncated.")
+    else:
+        status = "complete"
+        reason = ("Unfiltered CloudTrail Event History query returned "
+                  f"{records_seen} of at most {limit} records for the window.")
+    return {"window_start": start, "window_end": end, "status": status,
+            "reason": reason, "scope": "cloudtrail_event_history_management_events"}
 
 
 def import_history(profile, hours, limit, inventory, db, event_name=None):
@@ -263,12 +562,15 @@ def import_history(profile, hours, limit, inventory, db, event_name=None):
     )
     records = [event for page in pages for event in page.get("Events", [])]
     source = f"CloudTrail Event History/{region}/{end.isoformat()}"
-    return ingest(db, records, inventory, origin="event_history", source=source)
+    declaration = history_coverage_declaration(hours, limit, len(records), event_name, end)
+    return ingest(db, records, inventory, origin="event_history", source=source,
+                  coverage=declaration)
 
 
 def summary(path, limit=12, *, scope=None):
     if not path.is_file():
-        return {"counts": {}, "last_imports": {}, "events": []}
+        return {"counts": {}, "last_imports": {}, "events": [],
+                "coverage": coverage_summary(path, scope=scope)}
     with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as db:
         where = " WHERE project=? AND region=?" if scope else ""
         parameters = scope or ()
@@ -283,7 +585,8 @@ def summary(path, limit=12, *, scope=None):
         }
         events = [json.loads(evidence) for (evidence,) in db.execute(
             f"SELECT evidence FROM events{where} ORDER BY event_time DESC, origin, event_id LIMIT ?", (*parameters, limit))]
-    return {"counts": counts, "last_imports": imports, "events": events}
+    return {"counts": counts, "last_imports": imports, "events": events,
+            "coverage": coverage_summary(path, scope=scope)}
 
 
 def main():
@@ -304,10 +607,23 @@ def main():
     s3_import.add_argument("--prefix", required=True)
     s3_import.add_argument("--limit", type=int, default=20, choices=range(1, 201), metavar="1-200")
     commands.add_parser("status")
+    commands.add_parser("coverage", help="activity-coverage windows recorded per identity")
+    declare = commands.add_parser(
+        "declare-coverage",
+        help="record an operator-verified complete coverage window for every "
+             "identity in the saved inventory (e.g. a trail verified to have "
+             "logged continuously); the declaration and reason are stored")
+    declare.add_argument("--start", required=True, help="window start, ISO timestamp with time zone")
+    declare.add_argument("--end", required=True, help="window end, ISO timestamp with time zone")
+    declare.add_argument("--source", required=True, help="what was verified, e.g. trail ARN/name")
+    declare.add_argument("--reason", required=True, help="how completeness was verified")
+    declare.add_argument("--scope", default="operator_declared")
     args = parser.parse_args()
     try:
         if args.command == "status":
             result = summary(args.db.resolve())
+        elif args.command == "coverage":
+            result = coverage_summary(args.db.resolve())
         else:
             inventory = json.loads(args.inventory.read_text(encoding="utf-8-sig"))
             if args.command == "import-file":
@@ -316,6 +632,13 @@ def main():
                 session, config = aws_session(args.profile, inventory)
                 result = import_s3(session.client("s3", config=config), args.bucket, args.prefix,
                                    args.limit, inventory, args.db)
+            elif args.command == "declare-coverage":
+                if not args.reason.strip() or not args.source.strip():
+                    raise ValueError("Declared coverage requires a source and a reason.")
+                result = record_coverage(
+                    args.db, inventory, origin="declared", source=args.source.strip(),
+                    window_start=args.start, window_end=args.end, status="complete",
+                    reason=args.reason.strip(), scope=args.scope)
             else:
                 result = import_history(args.profile, args.hours, args.limit, inventory, args.db, args.event_name)
     except (OSError, BotoCoreError, ClientError, sqlite3.Error, ValueError, KeyError) as exc:

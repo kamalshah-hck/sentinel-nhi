@@ -7,7 +7,11 @@ at most every 15 minutes):
    unchanged) and ``discovery.save_inventory`` persists it.
 2. ``activity.import_history`` imports a bounded slice of CloudTrail
    Event History (default: last hour, at most 200 events; ingest
-   deduplicates, so overlapping windows are safe).
+   deduplicates, so overlapping windows are safe). Each cycle also
+   persists a per-identity activity-coverage window for the queried
+   hour (complete only when unfiltered and under the limit), so
+   accumulated cycles can eventually establish a definitive Orphan
+   under FR-15; the coverage claim is recorded in the status file.
 3. ``baseline.record_scan`` records the snapshot and runs drift checks
    against approved baselines, with the fresh activity evidence linked.
 
@@ -205,8 +209,9 @@ def run_cycle(config, deps=None, *, mode="once"):
             activity = deps.import_history(config.profile, config.activity_hours,
                                            config.activity_limit, snapshot, activity_db)
             record["steps"]["activity"] = {
-                key: activity.get(key) for key in
-                ("accepted", "duplicates", "quarantined", "outside_scope", "matched_roles")
+                **{key: activity.get(key) for key in
+                   ("accepted", "duplicates", "quarantined", "outside_scope", "matched_roles")},
+                "coverage": activity.get("coverage"),
             }
         except Exception as exc:  # activity is evidence, not a cycle blocker
             record["steps"]["activity"] = {"status": "failed"}

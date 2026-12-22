@@ -229,8 +229,16 @@ def seed(directory, *, force=False, admin_password=None, now=None):
 
     baseline_snapshot, current_snapshot, records = build_fixture(now)
     activity_path = directory / "activity.sqlite3"
-    activity = ingest(activity_path, records, current_snapshot,
-                      origin="s3_trail", source="synthetic-demo-fixture-v1")
+    declared = current_snapshot["activity_coverage"]
+    activity = ingest(
+        activity_path, records, current_snapshot,
+        origin="s3_trail", source="synthetic-demo-fixture-v1",
+        coverage={
+            "window_start": declared["start"], "window_end": declared["end"],
+            "status": "complete", "scope": "synthetic_demo_declared",
+            "reason": "SYNTHETIC DEMO fixture: declared complete coverage, "
+                      "generated locally, not observed in AWS.",
+        })
     store = directory / "baseline-monitor.sqlite3"
     recorded = baseline.record_scan(store, baseline_snapshot, activity_path=activity_path,
                                     trigger="synthetic_demo_baseline")

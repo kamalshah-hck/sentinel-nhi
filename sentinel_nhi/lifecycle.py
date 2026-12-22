@@ -1,4 +1,15 @@
-"""Evaluate BR-06 lifecycle states and assemble the available AWS evidence."""
+"""Evaluate BR-06 lifecycle states and assemble the available AWS evidence.
+
+FR-15: an Orphan is definitive only when binding and schedule
+inventories are complete *and* persisted activity-coverage windows
+(see ``sentinel_nhi.activity``) union-cover the whole required
+observation window for that identity. Short, gapped, incomplete or
+missing coverage keeps the identity provisional
+(``Insufficient evidence``) with the coverage reason attached, and
+``orphan_assessment`` says whether it is a provisional orphan
+candidate. A legacy snapshot ``activity_coverage`` declaration is
+still honoured for backward compatibility and labelled as such.
+"""
 
 from collections import Counter
 from contextlib import closing
@@ -7,9 +18,10 @@ import json
 from math import ceil
 import sqlite3
 
+from sentinel_nhi.activity import coverage_for
 from sentinel_nhi.binding_history import HISTORY_NAME, binding_key, read_bindings, read_history
 
-RULE_VERSION = "br-06-v3"
+RULE_VERSION = "br-06-v4"
 MINIMUM_DAYS = 90
 LAB_SNAPSHOTS = ("lambda-shared-role-before.json", "lambda-trace-inventory.json",
                  "ecs-lab-inventory.json", "ec2-lab-inventory.json")
@@ -121,7 +133,11 @@ def lifecycle_for(identity, snapshot, directory, activity_path, now=None):
         not types.intersection({"T1", "T2", "T3", "T5"})
         or (not types.intersection({"T3", "T5"}) and snapshot.get("schedule_coverage", {}).get("status")
             in {"collected", "not_applicable"}))
-    observation_complete = verified_activity_window(snapshot, start, now) and activity_path.is_file()
+    stable_id = identity.get("role_id" if identity["kind"] == "role" else "user_id")
+    stored_coverage = coverage_for(activity_path, snapshot["project_id"],
+                                   snapshot["region"], identity["arn"], stable_id, start, now)
+    legacy_declaration = verified_activity_window(snapshot, start, now) and activity_path.is_file()
+    observation_complete = stored_coverage["complete"] or legacy_declaration
     last = latest_use(identity, events, now)
     last_at = datetime.fromisoformat(last["event_time"]) if last else None
     result = classify(bindings, last_at, now, binding_complete=binding_complete,
@@ -152,13 +168,33 @@ def lifecycle_for(identity, snapshot, directory, activity_path, now=None):
     if not schedule_complete:
         reasons.append("Schedule evidence is incomplete for one or more workload types or targets.")
     if not observation_complete:
-        reasons.append("Available CloudTrail data does not establish complete coverage of the observation window.")
+        reasons.append("Available CloudTrail data does not establish complete coverage of the observation window. "
+                       + stored_coverage["reason"])
     if not observed:
         reasons.append("The saved binding scan is older than 30 minutes.")
+    live_bindings = [binding for binding in bindings if binding["live"]]
+    recent_use = last_at is not None and start <= last_at <= now
+    definitive_orphan = result["state"] == "Orphan" and not result["provisional"]
+    orphan_candidate = (identity["kind"] == "role" and not live_bindings
+                        and not recent_use and not definitive_orphan)
+    if definitive_orphan:
+        orphan_reason = ("No live binding, no successful use, and complete activity "
+                         "coverage of the required window: definitive Orphan.")
+    elif orphan_candidate:
+        orphan_reason = ("Provisional orphan candidate: no live binding and no recent "
+                         "successful use, but " + ("; ".join(reasons) or
+                         "coverage is incomplete."))
+    else:
+        orphan_reason = "Not an orphan candidate on current evidence."
     return {**result, "identity_arn": identity["arn"], "observed_at": observed_at,
             "last_use": use_summary(last), "bindings": bindings, "coverage_notes": reasons,
+            "orphan_assessment": {"definitive": definitive_orphan,
+                                  "provisional_candidate": orphan_candidate,
+                                  "reason": orphan_reason},
             "coverage": {"bindings_complete": binding_complete, "schedules_complete": schedule_complete,
-                         "activity_window_complete": observation_complete}}
+                         "activity_window_complete": observation_complete,
+                         "activity_coverage": {**stored_coverage,
+                                               "legacy_snapshot_declaration": legacy_declaration}}}
 
 
 def verified_activity_window(snapshot, start, end):

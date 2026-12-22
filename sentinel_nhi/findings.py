@@ -181,6 +181,8 @@ def reconcile_identity_findings(db, row, observed, webhook):
             "summary": name, "uncertainty": lifecycle["reason"] if provisional else "",
             "rule_version": lifecycle["rule_version"], "last_use": lifecycle["last_use"],
             "coverage": lifecycle["coverage_notes"],
+            "orphan_assessment": lifecycle.get("orphan_assessment"),
+            "activity_coverage": lifecycle.get("coverage", {}).get("activity_coverage"),
         }, known=not provisional or name == "Orphan" and any(
             binding["live"] for binding in lifecycle.get("bindings", [])))
 

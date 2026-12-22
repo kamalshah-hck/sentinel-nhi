@@ -108,10 +108,10 @@ read-only AWS collection.
 | Module | Responsibility | State |
 |---|---|---|
 | M1 Discovery | IAM roles/users, OIDC providers, Lambda/ECS/EC2 bindings, schedules, policy collection | Live-verified in lab account (18 identities, complete, 0 errors; T5 unexercised — no OIDC providers present) |
-| M2 Activity | CloudTrail normalization, attribution, S3 trail + event-history import | Live-verified in lab account (history import 50/50 accepted; shared-role CloudTrail match 2/2) |
+| M2 Activity | CloudTrail normalization, attribution, S3 trail + event-history import, per-identity activity-coverage windows | Live-verified in lab account (history import 50/50 accepted; shared-role CloudTrail match 2/2); coverage writer locally tested, live accumulation not yet run |
 | M3 Effective permissions | Local policy evaluation engine (identity + boundary + bucket/resource policy) | Locally verified |
 | M4 Drift & baselines | Approved baselines, semantic drift comparison, review workflow | Locally verified + live drift demo (added `s3:PutObject` detected `access_added`, reverted clean) |
-| M5 Bindings & lifecycle | Workload bindings, binding history, lifecycle classification | Live-verified bindings in lab account (shared role: 3 bindings before, 2 after cleanup); lifecycle partial |
+| M5 Bindings & lifecycle | Workload bindings, binding history, lifecycle classification | Live-verified bindings in lab account (shared role: 3 bindings before, 2 after cleanup); definitive Orphan now gated on persisted complete activity coverage (locally tested; a fresh scan stays provisional until coverage accumulates) |
 | M6 Candidate policies | Subtractive least-privilege drafts gated on observation coverage (S3, DynamoDB, SQS, SNS, Lambda invoke, KMS, Secrets Manager read; exact resources only) | Replay live-verified: S3 20/20 pairs + SQS/SNS/Secrets/Lambda/KMS 25/25 pairs across two runs on shadow workloads (KMS key PendingDeletion 7-day after cleanup); drafts still human-reviewed |
 | M7 Risk scoring | Six-factor model, exact bounds, bounds-first band presentation | Implemented; band-stability defect mitigated by presentation, target still missed |
 | M8 Anomaly | Experimental anomaly evaluation, gated off by default | Experimental |
@@ -160,6 +160,38 @@ export SENTINEL_NHI_PROFILE=sentinel-nhi   # or =none in CloudShell / assumed-ro
 
 Use a read-only IAM role/profile in the monitored account. Never put
 root credentials or access keys in code, chat or this repository.
+
+### Activity coverage and definitive Orphan (FR-15)
+
+Every activity import persists a per-identity coverage window
+(source, window start/end, completeness status and reason, events
+seen, recorded-at) in `activity.sqlite3`. An identity is a
+**definitive** Orphan only when it has no live binding, no successful
+use, complete binding/schedule inventories, and complete coverage
+windows that union-cover the whole required observation window
+(90 days minimum). Short, gapped, incomplete or missing coverage
+keeps it provisional (`Insufficient evidence`, flagged as a
+provisional orphan candidate with the specific coverage reason).
+
+Completeness is never claimed beyond the source: an unfiltered
+CloudTrail Event History query under its limit is complete only for
+management events (the scope is stored with the record); a filtered
+or limit-truncated query, a replayed log file and a single trail log
+object are incomplete. The scheduler's hourly imports accumulate
+coverage over time. An operator who has verified out of band that a
+trail logged continuously can record that declaration explicitly —
+source and reason are stored with it:
+
+```bash
+.venv/bin/python -m sentinel_nhi.activity coverage
+.venv/bin/python -m sentinel_nhi.activity declare-coverage \
+  --start 2026-09-23T00:00:00+00:00 --end 2026-12-22T00:00:00+00:00 \
+  --source <trail-name-or-arn> --reason "Trail logging verified continuously"
+```
+
+The synthetic demo declares its coverage the same way, labelled
+`synthetic_demo_declared` — it is not live evidence. Existing
+activity databases migrate additively on the next import.
 
 ## Scheduled refresh (FR-03/04/06, ≤15 minutes)
 
