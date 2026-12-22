@@ -87,6 +87,7 @@ To create the demo admin non-interactively, set
 | `SENTINEL_NHI_ALLOWED_HOSTS` | Extra dashboard Host headers (comma-separated), e.g. a reverse-proxy hostname; loopback always allowed | loopback only |
 | `SENTINEL_NHI_ENABLE_M8` | Enable experimental anomaly module | off |
 | `SENTINEL_NHI_LIVE_AWS` | Lab-harness live-AWS confirmation (`1`) | off |
+| `SENTINEL_NHI_WEBHOOK_SECRET` | Optional HMAC-SHA256 signing secret for webhook alerts (env only, never stored) | unset (unsigned) |
 
 Ambient mode: in AWS CloudShell, on an EC2/ECS workload role, or after
 assuming a cross-account audit role there is no named local profile —
@@ -392,6 +393,36 @@ itself. Options:
   running `--once` (e.g. ECS task or SSM Run Command) every 15 minutes;
   the runner still executes on that compute, with the read-only audit
   role as its credentials.
+
+### Webhook alerts (FR-25)
+
+Set the webhook URL in dashboard settings (HTTPS hostname on port 443,
+no embedded credentials; IP-literal and private/metadata destinations
+are rejected, and at send time the hostname must resolve only to
+public addresses, with the validated address pinned). Every new High
+or Critical finding enqueues a durable delivery in the findings store
+in the same transaction as the finding. Delivery is at-least-once with
+a stable `Idempotency-Key`, at most 5 attempts, exponential backoff
+from the configured retry base plus deterministic jitter, and a
+delivery log (`pending` / `failed` / `delivered` / `dead`, attempts,
+next attempt, scrubbed last error). Payloads are masked — account IDs
+appear only as `****last4`, including inside identity ARNs — and the
+webhook URL itself is never stored, only its hash. With
+`SENTINEL_NHI_WEBHOOK_SECRET` set, requests also carry
+`X-Sentinel-Signature: sha256=<HMAC-SHA256(secret, body)>` and
+`X-Sentinel-Event: finding.created`.
+
+Due deliveries flush on every scheduler cycle and inventory-monitor
+run; a failing endpoint degrades that cycle to `partial`, it never
+crashes it. Inspect or flush manually:
+
+```bash
+.venv/bin/python -m sentinel_nhi.webhooks status
+.venv/bin/python -m sentinel_nhi.webhooks flush        # exit 2 if any failed/dead
+.venv/bin/python -m sentinel_nhi.webhooks test --dry-run   # validate + print payload, sends nothing
+# A real test POST requires both flags, explicitly:
+.venv/bin/python -m sentinel_nhi.webhooks test --url https://hooks.example.com/sentinel --send
+```
 
 ## Lab harnesses (`sentinel_nhi/lab/`)
 

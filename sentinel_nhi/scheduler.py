@@ -108,6 +108,7 @@ class Dependencies:
     save_inventory: object = None
     import_history: object = None
     record_scan: object = None
+    flush_webhooks: object = None
     now: object = field(default=lambda: datetime.now(timezone.utc))
     monotonic: object = field(default=time.monotonic)
 
@@ -122,6 +123,8 @@ class Dependencies:
         if self.record_scan is None:
             from sentinel_nhi.baseline import record_scan
             self.record_scan = record_scan
+        if self.flush_webhooks is None:
+            self.flush_webhooks = _default_flush_webhooks
         return self
 
 
@@ -163,6 +166,49 @@ def _write_status(path, record):
     temporary.replace(path)
 
 
+def _default_flush_webhooks(directory):
+    """Flush due webhook deliveries (FR-25) using saved dashboard settings.
+
+    Returns a step record; ``unconfigured`` (no dashboard settings or no
+    webhook URL) is a normal state, not a cycle error. Delivery
+    failures are reported in the summary, never raised.
+    """
+    from contextlib import closing
+    import sqlite3
+
+    from sentinel_nhi import access, baseline, webhooks
+
+    dashboard = directory / access.DATABASE.name
+    store = directory / baseline.DATABASE.name
+    if not dashboard.is_file() or not store.is_file():
+        return {"status": "unconfigured"}
+    with closing(sqlite3.connect(dashboard.resolve().as_uri() + "?mode=ro",
+                                 uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        _, settings = access.configuration(db)
+    if not settings.webhook:
+        return {"status": "unconfigured"}
+    summary = webhooks.flush_due(store, settings)
+    degraded = summary["failed"] or summary["dead"]
+    return {"status": "partial" if degraded else "complete", **summary}
+
+
+def _flush_webhooks_step(config, deps, record):
+    """Webhook flush degrades the cycle to partial; it never crashes it."""
+    try:
+        step = deps.flush_webhooks(config.directory)
+    except Exception as exc:
+        step = {"status": "failed"}
+        record["errors"].append(_error("webhooks", exc))
+    record["steps"]["webhooks"] = step
+    if step.get("status") in ("partial", "failed") and not any(
+            error["step"] == "webhooks" for error in record["errors"]):
+        record["errors"].append({
+            "step": "webhooks", "error": "WebhookDeliveryDegraded",
+            "message": "Some webhook deliveries failed or died; "
+                       "see steps.webhooks and the delivery log."})
+
+
 def _error(step, exc):
     return {"step": step, "error": type(exc).__name__, "message": str(exc)[:500]}
 
@@ -202,6 +248,7 @@ def run_cycle(config, deps=None, *, mode="once"):
             record["errors"].append({"step": "discovery", "error": "CollectionFailed",
                                      "message": "IAM inventory collection failed; "
                                                 "existing evidence preserved."})
+            _flush_webhooks_step(config, deps, record)
             return _finish(config, deps, record, started_mono)
         deps.save_inventory(inventory_path, snapshot)
 
@@ -227,6 +274,7 @@ def run_cycle(config, deps=None, *, mode="once"):
             "drift_detected": sum(1 for check in checks
                                   if check.get("check_status") == "drift_detected"),
         }
+        _flush_webhooks_step(config, deps, record)
         if collection == "partial" or record["errors"]:
             record["status"] = "partial"
         else:

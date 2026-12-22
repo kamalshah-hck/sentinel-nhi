@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 from botocore.exceptions import BotoCoreError, ClientError
 
-from sentinel_nhi import access, baseline, findings
+from sentinel_nhi import access, baseline, findings, webhooks
 from sentinel_nhi.activity import DATABASE as ACTIVITY_DB, utc_time
 from sentinel_nhi.anomaly_eval import LIVE_REPORT_NAME, read_scoped_live_report, refresh_live_report
 from sentinel_nhi.discovery import SNAPSHOT, save_inventory, scan
@@ -79,7 +79,11 @@ def deliver_workspace_alerts(snapshot_path, snapshot):
     store = snapshot_path.with_name(baseline.DATABASE.name)
     if not store.is_file():
         return {"alert_status": "awaiting_findings", "alerts_delivered": 0}
-    return {"alert_status": "checked", "alerts_delivered": findings.deliver_due(store, settings)}
+    summary = webhooks.flush_due(store, settings)
+    degraded = summary["failed"] or summary["dead"]
+    return {"alert_status": "partial" if degraded else "checked",
+            "alerts_delivered": summary["delivered"],
+            "alerts_failed": summary["failed"], "alerts_dead": summary["dead"]}
 
 
 def refresh_for_policy_events(config_path, snapshot_path, snapshot, activity_path):

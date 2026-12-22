@@ -4,14 +4,10 @@ import argparse
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import hashlib
-import http.client
-import ipaddress
 import json
-import socket
-import ssl
 import time
 
-from sentinel_nhi import access, auto_baseline, baseline, reevaluation
+from sentinel_nhi import access, auto_baseline, baseline, reevaluation, webhooks
 
 
 SCHEMA = (
@@ -42,14 +38,14 @@ FINDING_TYPE_SQL = """COALESCE(json_extract(f.evidence,'$.finding_type'),
                 WHEN 'Lifecycle' THEN json_extract(f.evidence,'$.summary')
                 WHEN 'Experimental' THEN 'Experimental anomaly'
                 WHEN 'Risk' THEN 'Risk assessment' END)"""
-MAX_ATTEMPTS = 3
+MAX_ATTEMPTS = webhooks.MAX_ATTEMPTS  # 5 bounded delivery attempts (FR-25)
 LEASE_SECONDS = 120
 
 
 @contextmanager
 def transaction(path):
     with baseline.transaction(path) as db:
-        for statement in (*SCHEMA, *reevaluation.SCHEMA):
+        for statement in (*SCHEMA, *reevaluation.SCHEMA, *webhooks.SCHEMA):
             db.execute(statement)
         if not any(row["name"] == "baseline_version" for row in db.execute("PRAGMA table_info(reviews)")):
             db.execute("ALTER TABLE reviews ADD COLUMN baseline_version INTEGER")
@@ -89,6 +85,11 @@ def upsert(db, row, webhook):
           row["observed"], row["observed"], evidence))
     if created.rowcount and webhook and row["severity"] in {"High", "Critical"}:
         db.execute("INSERT INTO alerts VALUES (?,?,'Queued',0,?,NULL)", (finding_id, digest(webhook), int(time.time())))
+        # Durable delivery queue (FR-25), same transaction as the finding:
+        # masked payload, idempotency key, retry/backoff, delivery log.
+        webhooks.enqueue(db, finding_id=finding_id, kind=row["kind"],
+                         severity=row["severity"], identity=row["identity"],
+                         first_seen=row["observed"], webhook=webhook)
     return finding_id
 
 
@@ -301,85 +302,21 @@ def review_drift(path, snapshot, finding_id, scan_version, previous, decision, r
         return {"state": "Approved" if approval else "Open", "approval": approval}
 
 
-def send_webhook(url, payload):
-    parts = access.webhook_parts(url)
-    addresses = {entry[4][0] for entry in socket.getaddrinfo(parts.hostname, 443, type=socket.SOCK_STREAM)}
-    if not addresses or any(not ipaddress.ip_address(address).is_global or ipaddress.ip_address(address).is_multicast
-                            for address in addresses):
-        raise ValueError("The webhook hostname must resolve only to public addresses.")
-    connection = http.client.HTTPSConnection(parts.hostname, timeout=10, context=ssl.create_default_context())
-    # Pin the validated address while preserving hostname-based certificate verification and SNI.
-    address = sorted(addresses)[0]
-    connection._create_connection = lambda endpoint, timeout, source: socket.create_connection((address, 443), timeout)
-    try:
-        path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
-        connection.request("POST", path, json.dumps(payload), {
-            "Content-Type": "application/json", "Idempotency-Key": payload["id"],
-        })
-        status = connection.getresponse().status
-        if not 200 <= status < 300:
-            raise ValueError(f"Webhook returned HTTP {status}.")
-    finally:
-        connection.close()
+def send_webhook(url, payload, secret=None):
+    """Compatibility wrapper; transport/SSRF/signing live in webhooks."""
+    body = webhooks.canonical_body(payload)
+    webhooks.send_https(url, body, webhooks.request_headers(payload, body, secret))
 
 
-def deliver_due(path, settings, sender=send_webhook):
-    now = int(time.time())
-    with transaction(path) as db:
-        if not scope_matches(db, settings.project_id, settings.region):
-            raise ValueError("The alert store belongs to another workspace.")
-        db.execute("""
-            UPDATE alerts SET state='Failed',result='Retry limit reached'
-            WHERE state='Sending' AND due<=? AND attempts>=?
-        """, (now, MAX_ATTEMPTS))
-        db.execute("""
-            UPDATE alerts SET state='Cancelled',result='Finding was resolved or superseded'
-            WHERE state IN ('Queued','Retry','Sending') AND
-              EXISTS (SELECT 1 FROM findings f WHERE f.id=alerts.finding AND f.state IN ('Resolved','Superseded'))
-        """)
-        rows = db.execute("""
-            SELECT a.*, f.kind, f.severity, f.first_seen
-            FROM alerts a JOIN findings f ON a.finding=f.id
-            WHERE a.state IN ('Queued','Retry','Sending') AND a.due<=? AND a.attempts<?
-              AND NOT EXISTS (SELECT 1 FROM suppressions s WHERE s.finding=a.finding AND s.expires>?)
-            ORDER BY a.due,a.finding LIMIT 20
-        """, (now, MAX_ATTEMPTS, now)).fetchall()
-    delivered = 0
-    for row in rows:
-        with transaction(path) as db:
-            current = db.execute("SELECT state FROM findings WHERE id=?", (row["finding"],)).fetchone()
-            if current is None or current["state"] not in {"Open", "Approved"} or active_suppression(db, row["finding"], int(time.time())):
-                continue
-            if not settings.webhook or row["destination"] != digest(settings.webhook):
-                db.execute("""UPDATE alerts SET state='Cancelled',result='Destination changed'
-                              WHERE finding=? AND attempts=? AND state=? AND due<=?""",
-                           (row["finding"], row["attempts"], row["state"], now))
-                continue
-            claim = db.execute("""
-                UPDATE alerts SET state='Sending',attempts=attempts+1,due=?
-                WHERE finding=? AND attempts=? AND state=? AND due<=?
-            """, (int(time.time()) + LEASE_SECONDS, row["finding"], row["attempts"], row["state"], now))
-            if not claim.rowcount:
-                continue
-        attempts = row["attempts"] + 1
-        payload = {"id": row["finding"], "kind": row["kind"], "severity": row["severity"],
-                   "first_observed": row["first_seen"]}
-        try:
-            sender(settings.webhook, payload)
-        except (OSError, ValueError, http.client.HTTPException) as exc:
-            state = "Failed" if attempts >= MAX_ATTEMPTS else "Retry"
-            result = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
-        else:
-            state, result = "Delivered", "HTTPS endpoint acknowledged the alert."
-            delivered += 1
-        due = int(time.time()) + settings.retry_seconds * 2 ** (attempts - 1)
-        with transaction(path) as db:
-            db.execute("""UPDATE alerts SET state=?,due=?,result=?
-                          WHERE finding=? AND state='Sending' AND attempts=?""",
-                       (state, due, result, row["finding"], attempts))
-    return delivered
+def deliver_due(path, settings, transport=None, **kwargs):
+    """Flush due webhook deliveries; returns the delivered count.
 
-
+    Kept for existing callers (inventory monitor, dashboard sync). The
+    queue, retry/backoff, signing, and delivery log are in
+    ``sentinel_nhi.webhooks``; use ``webhooks.flush_due`` for the full
+    delivered/failed/dead summary.
+    """
+    return webhooks.flush_due(path, settings, transport=transport, **kwargs)["delivered"]
 
 
 def revision(row):
