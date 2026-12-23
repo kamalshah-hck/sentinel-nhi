@@ -49,11 +49,13 @@ class FakeEvents:
     class exceptions:
         ResourceNotFoundException = ResourceNotFound
 
-    def __init__(self, *, pre_existing_rule=False, fail_put_targets=False):
+    def __init__(self, *, pre_existing_rule=False, fail_put_targets=False,
+                 put_rule_errors=()):
         self.calls = []
         self.rule_exists = pre_existing_rule
         self.target_exists = False
         self.fail_put_targets = fail_put_targets
+        self.put_rule_errors = list(put_rule_errors)
 
     def describe_rule(self, Name, EventBusName):
         self.calls.append(("describe_rule", Name, EventBusName))
@@ -65,6 +67,8 @@ class FakeEvents:
         self.calls.append(("put_rule", kwargs))
         assert kwargs["State"] == "DISABLED"
         assert kwargs["RoleArn"] == ROLE_ARN
+        if self.put_rule_errors:
+            raise self.put_rule_errors.pop(0)
         self.rule_exists = True
         return {"RuleArn": RULE_ARN}
 
@@ -189,3 +193,40 @@ def test_verify_rejects_live_or_enabled_rule():
         snapshot, {"role_arn": ROLE_ARN, "rule_arn": RULE_ARN,
                    "probe_arn": PROBE_ARN})
     assert not any(v["verified"] for v in verdicts.values())
+
+
+PROPAGATION_ERROR = Exception(
+    "ValidationException: role cannot be assumed by events.amazonaws.com")
+
+
+def test_put_rule_retries_iam_propagation_then_succeeds():
+    iam = FakeIAM()
+    events = FakeEvents(put_rule_errors=[PROPAGATION_ERROR, PROPAGATION_ERROR])
+    report = run(iam, events)
+    assert report["status"] == "verified"
+    assert report["put_rule_attempts"] == 3
+    assert sum(1 for c in events.calls if c[0] == "put_rule") == 3
+    assert events.rule_exists is False and iam.role_exists is False
+
+
+def test_put_rule_propagation_retry_is_bounded_and_cleans_up():
+    iam = FakeIAM()
+    events = FakeEvents(put_rule_errors=[PROPAGATION_ERROR] * 20)
+    report = run(iam, events)
+    assert report["status"] == "incomplete"
+    assert "cannot be assumed" in report["error"]
+    assert sum(1 for c in events.calls if c[0] == "put_rule") == 10
+    assert not any(c[0] == "put_targets" for c in events.calls)
+    assert report["cleanup_completed"] is True
+    assert iam.role_exists is False
+
+
+def test_put_rule_other_validation_error_not_retried():
+    iam = FakeIAM()
+    events = FakeEvents(put_rule_errors=[
+        Exception("ValidationException: ScheduleExpression is not valid")])
+    report = run(iam, events)
+    assert report["status"] == "incomplete"
+    assert sum(1 for c in events.calls if c[0] == "put_rule") == 1
+    assert report["cleanup_completed"] is True
+    assert iam.role_exists is False

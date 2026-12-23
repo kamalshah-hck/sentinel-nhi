@@ -121,6 +121,39 @@ def _refuse_pre_existing(iam, events):
         raise RuntimeError(f"Rule {RULE_NAME} already exists; refusing to touch it.")
 
 
+def _put_rule(events, role_arn, sleep_fn):
+    """Create the DISABLED rule, tolerating IAM role propagation lag.
+
+    The trust policy already names events.amazonaws.com with an
+    aws:SourceAccount condition, but a just-created role is not
+    immediately assumable everywhere: live on 2026-12-23 PutRule
+    failed at once with ValidationException "role cannot be assumed
+    by events.amazonaws.com" while _put_target (which already
+    retried) never got the chance. PutRule is idempotent for the
+    same name/parameters, so retry only that propagation-shaped
+    validation error, bounded (~30s); any other error raises at once.
+    Returns (rule_arn, attempts_used).
+    """
+    for attempt in range(1, 11):
+        try:
+            result = events.put_rule(
+                Name=RULE_NAME, EventBusName=EVENT_BUS,
+                ScheduleExpression=EXPRESSION, State="DISABLED",
+                RoleArn=role_arn,
+                Description="Temporary disabled Sentinel NHI EventBridge binding "
+                            "fixture; never fires.",
+                Tags=[*TAGS, {"Key": "Name", "Value": RULE_NAME}])
+            return result["RuleArn"], attempt
+        except Exception as exc:
+            text = str(exc).lower()
+            propagation = ("validationexception" in text
+                           and "cannot be assumed" in text
+                           and "events.amazonaws.com" in text)
+            if attempt == 10 or not propagation:
+                raise
+            sleep_fn(3)
+
+
 def _put_target(events, probe_arn, role_arn, sleep_fn):
     """Attach the target, tolerating IAM role propagation lag."""
     trust_hint = ("role", "assum", "not authorized", "accessdenied")
@@ -176,13 +209,8 @@ def run_eventbridge_rules_lab(iam, events, lambda_client, *, scan_fn,
                         "no permissions.",
             Tags=[*TAGS, {"Key": "Name", "Value": ROLE_NAME}])["Role"]
         created["role"] = True
-        rule_arn = events.put_rule(
-            Name=RULE_NAME, EventBusName=EVENT_BUS,
-            ScheduleExpression=EXPRESSION, State="DISABLED",
-            RoleArn=role["Arn"],
-            Description="Temporary disabled Sentinel NHI EventBridge binding "
-                        "fixture; never fires.",
-            Tags=[*TAGS, {"Key": "Name", "Value": RULE_NAME}])["RuleArn"]
+        rule_arn, put_rule_attempts = _put_rule(events, role["Arn"], sleep_fn)
+        report["put_rule_attempts"] = put_rule_attempts
         created["rule"] = True
         _put_target(events, probe_arn, role["Arn"], sleep_fn)
         created["target"] = True
