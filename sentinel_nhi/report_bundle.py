@@ -8,8 +8,10 @@ Reads the saved inventory snapshot (default ``<data-dir>/inventory.json``)
 plus the findings/activity stores in the data directory and writes a
 bundle directory containing:
 
-- ``report.pdf`` — findings report with an inventory summary header
-  (rendered by ``sentinel_nhi.reports.findings_pdf``);
+- ``report.pdf`` — executive summary first page(s) (findings by
+  severity, top risks, candidate policy summary, next steps checklist
+  and honesty limits) followed by the findings report with an
+  inventory summary header (``sentinel_nhi.reports.findings_pdf``);
 - ``inventory.csv`` — one row per identity with lifecycle state,
   provisional flag and bounds-first risk presentation
   (``reports.csv_report`` + ``reports.inventory_rows``);
@@ -25,8 +27,12 @@ bundle directory containing:
 
 The exporter makes no AWS calls and does not re-reconcile findings: it
 exports the snapshot and stores exactly as last saved, and says so in
-the manifest. Candidate policy drafts are not part of the bundle (they
-are exported per identity from the dashboard after human review).
+the manifest. Candidate policy documents are not part of the bundle
+(they are exported per identity from the dashboard after human
+review); the executive summary and manifest carry only a read-only
+candidate summary (drafts, removed actions, validation status)
+recomputed from the saved evidence, so drafts stay ``Unverified``
+unless a saved in-scope validation report records a stronger status.
 
 Data origin is derived from snapshot metadata only, never guessed:
 ``synthetic_demo`` when the snapshot carries the synthetic markers,
@@ -64,9 +70,11 @@ from pathlib import Path
 
 from sentinel_nhi import access, findings, paths, reports
 from sentinel_nhi.activity import coverage_summary
+from sentinel_nhi.candidate_validation import LAB_REPORT_NAME, validation_status
 from sentinel_nhi.directory import directory_rows, scan_age
 from sentinel_nhi.engine import ENGINE_VERSION
 from sentinel_nhi.lifecycle import RULE_VERSION
+from sentinel_nhi.recommendation import live_readiness
 from sentinel_nhi.risk import MODEL_VERSION
 
 BUNDLE_FORMAT_VERSION = 1
@@ -252,8 +260,10 @@ def _honesty_notes(origin, snapshot, scan, identity_counts, findings_store_prese
         "it is not a production or auto-remediation claim. SCPs/RCPs and "
         "session policies are outside the effective-permission set unless "
         "supplied to the evaluator.",
-        "Candidate least-privilege policy drafts are not included; they "
-        "remain human-reviewed drafts exported per identity.",
+        "Candidate least-privilege policy documents are not included; "
+        "only the executive-summary/manifest candidate summary (drafts, "
+        "removed actions, validation status) is, and drafts remain "
+        "human-reviewed, exported per identity.",
         "Manifest SHA-256 hashes prove the bundle files were not altered "
         "after export; they are not a signature.",
     ]
@@ -324,6 +334,382 @@ def _finding_rows(rows):
             "attempts": row.get("attempts") or 0,
             "suppressed_until": row.get("suppressed_until"),
         })
+
+
+SEVERITY_ORDER = ("Critical", "High", "Medium", "Low", "Uncertain", "Experimental")
+_SEVERITY_RANK = {name: len(SEVERITY_ORDER) - index
+                  for index, name in enumerate(SEVERITY_ORDER)}
+_BAND_RANK = {"Critical": 5, "High": 4, "Medium": 3, "Uncertain": 2,
+              "Low": 1, "Unavailable": 0}
+TOP_RISKS_LIMIT = 5
+CANDIDATE_LIST_LIMIT = 10
+
+
+def _ordered_severity_counts(rows):
+    counts = Counter(str(row.get("severity") or "unknown") for row in rows)
+    ordered = {name: counts.pop(name, 0) for name in SEVERITY_ORDER}
+    ordered.update(sorted(counts.items()))
+    return ordered
+
+
+def _fmt_bound(value):
+    return f"{value:.1f}" if isinstance(value, (int, float)) else "unavailable"
+
+
+def _risk_band(row):
+    risk = row.get("risk") or {}
+    if not risk:
+        return "Unavailable"
+    return ((risk.get("presentation") or {}).get("display_band")
+            or risk.get("display_band") or risk.get("band") or "Uncertain")
+
+
+def _top_risks(rows, finding_rows):
+    """Highest-severity/risk identities, deterministically ordered.
+
+    Ranking: worst open-finding severity, then bounds-first risk band,
+    then risk upper bound, then name/ARN. Resolved/superseded findings
+    do not rank an identity; they remain in the severity counts.
+    """
+    open_by_identity = {}
+    for row in finding_rows:
+        if row.get("state") == "Open":
+            open_by_identity.setdefault(row.get("identity"), []).append(row)
+    ranked = []
+    for row in rows:
+        open_findings = sorted(
+            open_by_identity.get(row.get("arn"), []),
+            key=lambda item: (-_SEVERITY_RANK.get(str(item.get("severity")), 0),
+                              str(item.get("finding_type") or item.get("kind") or ""),
+                              str(item.get("id") or "")))
+        band = _risk_band(row)
+        possible = ((row.get("risk") or {}).get("presentation") or {}).get(
+            "possible_bands") or (row.get("risk") or {}).get("possible_bands") or []
+        if not open_findings and band not in ("Medium", "High", "Critical") \
+                and not (band == "Uncertain" and {"High", "Critical"} & set(possible)):
+            continue
+        lifecycle = row.get("lifecycle") or {}
+        risk = row.get("risk") or {}
+        top = open_findings[0] if open_findings else None
+        if top is not None:
+            summary = str((top.get("evidence") or {}).get("summary") or "")
+            finding_type = str(top.get("finding_type") or top.get("kind") or "Finding")
+            if not summary or summary == finding_type:
+                summary = str(lifecycle.get("reason") or summary or finding_type)
+            reason = f"{top.get('severity')} {finding_type}: {summary}"
+        else:
+            reason = (f"No open finding; ranked on risk band {band} "
+                      f"(possible bands {', '.join(possible) or band}).")
+        ranked.append({
+            "name": row.get("name"), "identity": row.get("arn"),
+            "severity": top.get("severity") if top else None,
+            "finding_type": (top.get("finding_type") or top.get("kind")) if top else None,
+            "open_findings": len(open_findings),
+            "risk_band": band,
+            "risk_bounds": [risk.get("lower"), risk.get("upper")],
+            "lifecycle": lifecycle.get("state"),
+            "provisional": bool(lifecycle.get("provisional")),
+            "reason": reason,
+            "_sort": (-(_SEVERITY_RANK.get(str(top.get("severity")), 0) if top else 0),
+                      -_BAND_RANK.get(band, 0),
+                      -(risk.get("upper") if isinstance(risk.get("upper"), (int, float)) else -1),
+                      str(row.get("name") or "").casefold(), str(row.get("arn") or "")),
+        })
+    ranked.sort(key=lambda item: item["_sort"])
+    for item in ranked:
+        del item["_sort"]
+    return ranked
+
+
+def _scoped_json(path, snapshot):
+    """Saved JSON report only when its recorded scope matches the snapshot."""
+    if not path.is_file():
+        return None
+    try:
+        report = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(report, dict):
+        return None
+    project = report.get("project_id") or report.get("project")
+    arn = report.get("role_arn") or report.get("identity_arn")
+    if project is None and isinstance(arn, str) and len(arn.split(":")) > 4:
+        project = arn.split(":")[4]
+    if project not in (None, snapshot["project_id"]):
+        return None
+    if report.get("region") not in (None, snapshot["region"]):
+        return None
+    return report
+
+
+def _candidate_summary(snapshot, rows, data_dir, activity_path):
+    """Per-identity candidate draft summary from the saved evidence.
+
+    Drafts are recomputed read-only from the snapshot/activity store
+    exactly as the dashboard readiness view does (``live_readiness``,
+    anchored at the snapshot collection time for determinism); no AWS
+    calls are made, so a draft's validation status is ``Unverified``
+    unless a saved, in-scope candidate-validation report for that same
+    identity records a stronger status.
+    """
+    trail_config = _scoped_json(data_dir / "trail-monitor-config.json", snapshot) or {}
+    seeded = _scoped_json(data_dir / LAB_REPORT_NAME, snapshot)
+    collected = datetime.fromisoformat(str(snapshot["collected_at"]))
+    if collected.tzinfo is None:
+        collected = collected.replace(tzinfo=timezone.utc)
+    identities = {row.get("arn"): row for row in snapshot["identities"]}
+    items = []
+    for row in sorted(rows, key=lambda item: (str(item.get("name") or "").casefold(),
+                                              str(item.get("arn") or ""))):
+        identity = identities.get(row.get("arn"))
+        item = {"name": row.get("name"), "identity": row.get("arn"),
+                "status": "Not assessed", "validation_status": "Not assessed",
+                "removed": [], "reasons": []}
+        if identity is None or not identity.get("types") or not row.get("lifecycle"):
+            item["reasons"] = ["No lifecycle assessment in the saved snapshot."]
+            items.append(item)
+            continue
+        try:
+            readiness = live_readiness(identity, snapshot, row["lifecycle"],
+                                       activity_path, trail_config, now=collected)
+        except (KeyError, TypeError, ValueError) as exc:
+            item.update(status="Unavailable", validation_status="Unavailable",
+                        reasons=[f"Candidate readiness could not be assessed: {exc}"])
+            items.append(item)
+            continue
+        draft = readiness.get("draft") or {}
+        removed = sorted({(str(entry.get("action")), str(entry.get("resource")))
+                          for entry in draft.get("removed") or []
+                          if isinstance(entry, dict)})
+        item["removed"] = [{"action": action, "resource": resource}
+                           for action, resource in removed]
+        item["reasons"] = [str(reason) for reason in readiness.get("reasons") or []]
+        item["status"] = str(readiness.get("status") or "Unavailable")
+        item["validation_status"] = item["status"]
+        if draft and seeded is not None \
+                and seeded.get("identity_arn") == row.get("arn"):
+            try:
+                item["validation_status"] = validation_status(seeded)
+                item["validation_source"] = f"saved {LAB_REPORT_NAME} (in scope)"
+            except (KeyError, TypeError, ValueError):
+                pass  # keep the honest Unverified draft status
+        items.append(item)
+    drafts = [item for item in items if item["removed"]]
+    return {
+        "drafts": len(drafts),
+        "ineligible": sum(item["status"] == "Ineligible" for item in items),
+        "unavailable_or_not_assessed": sum(
+            item["status"] in ("Unavailable", "Not assessed") for item in items),
+        "removed_action_pairs": sum(len(item["removed"]) for item in drafts),
+        "removed_actions": _counter(entry["action"] for item in drafts
+                                    for entry in item["removed"]),
+        "validation_statuses": _counter(item["validation_status"] for item in items),
+        "items": items,
+    }
+
+
+def _next_steps(origin, snapshot, scan, identity_counts, finding_counts,
+                top_risks, candidates):
+    steps = []
+    by_type = finding_counts["by_type"]
+    severe = sum(finding_counts["by_severity"].get(name, 0)
+                 for name in ("Critical", "High"))
+    if severe:
+        steps.append(f"[ ] Review the {severe} Critical/High stored finding(s) "
+                     "first (Top risks above; detail in findings.csv).")
+    if by_type.get("Grant drift"):
+        steps.append("[ ] Confirm each Grant drift against the approved baseline: "
+                     "re-approve intended grants or remove unintended ones.")
+    if by_type.get("Orphan") or by_type.get("Unbound-active"):
+        steps.append("[ ] Verify bindings and recent use for Orphan/Unbound-active "
+                     "identities with their owners before any deprovisioning.")
+    if identity_counts["provisional"]:
+        steps.append(f"[ ] Close the coverage gaps behind the "
+                     f"{identity_counts['provisional']} provisional identit"
+                     f"{'y' if identity_counts['provisional'] == 1 else 'ies'} "
+                     "before treating any provisional orphan as confirmed.")
+    if by_type.get("Unrotated key"):
+        steps.append("[ ] Rotate or deactivate access keys flagged Unrotated key "
+                     "(active keys at least 90 days old).")
+    if candidates["drafts"]:
+        steps.append(f"[ ] Human-review the {candidates['drafts']} candidate "
+                     "policy draft(s) and validate (syntax, AWS validation, "
+                     "simulation, replay) before applying any of them; this "
+                     "export applied nothing.")
+    if snapshot["collection_status"] != "complete" or scan["stale"]:
+        steps.append("[ ] Re-scan: the saved snapshot is "
+                     + ("stale" if scan["stale"] else "not a complete collection")
+                     + ", so absence of a finding is not evidence of absence.")
+    if origin == "synthetic_demo":
+        steps.append("[ ] Do not present this synthetic demo bundle as a real "
+                     "account audit; re-run discovery on the target account "
+                     "for live evidence.")
+    elif origin == "unknown":
+        steps.append("[ ] Re-run discovery (which stamps live_scan) and export "
+                     "again before presenting this as live evidence.")
+    if not steps:
+        steps.append("[ ] No open action is implied by the saved findings; "
+                     "confirm coverage is complete before treating that as "
+                     "a clean result.")
+    steps.append("[ ] After remediation, re-scan, refresh findings and export "
+                 "a new bundle; compare severity counts and hashes.")
+    return steps
+
+
+def _honesty_limits(origin, origin_basis, snapshot, scan, identity_counts):
+    if origin == "synthetic_demo":
+        origin_line = ("Origin: SYNTHETIC DEMO DATA (synthetic_demo) - generated "
+                       "fixture, not live AWS evidence. Do not present this "
+                       "bundle as an audit of a real account.")
+    elif origin == "live":
+        origin_line = ("Origin: live - the snapshot carries the live_scan stamp "
+                       "written by the discovery scan after its STS "
+                       "account-match gate.")
+    else:
+        origin_line = ("Origin: UNKNOWN - the snapshot carries no (or "
+                       "conflicting) origin markers, so this bundle must not "
+                       "be presented as live AWS evidence.")
+    lines = [
+        origin_line,
+        f"Origin basis: {origin_basis}. Origin is read from snapshot metadata "
+        "only and is never guessed.",
+        f"Coverage scope: collection status {snapshot['collection_status']!r}, "
+        f"{identity_counts['total']} identities, "
+        f"{len(snapshot.get('errors') or [])} recorded collection error(s)"
+        + ("; snapshot was stale at export." if scan["stale"] else "."),
+    ]
+    coverage = mask_text(str(snapshot.get("coverage") or "")).strip()
+    if coverage:
+        lines.append(f"Recorded coverage statement: {coverage}")
+    lines += [
+        "Sentinel-NHI covers ~83% of its SRS code-feature scope (21.5/26, "
+        "recomputed 2026-12-22); the stable demonstration scope is ~30%, a "
+        "selected subset, not the total. It is not a production or "
+        "auto-remediation claim.",
+        "FR-20 miss disclosed: the point-band risk stability target "
+        "(at most 10% of profiles changing band under +/-20% weight sensitivity) "
+        "is currently missed (25% worst scenario), so risk is presented "
+        "bounds-first (possible bands and lower/upper bounds).",
+        "Provisional orphans are not confirmed orphans: a definitive Orphan "
+        "requires complete recorded activity coverage union-covering the "
+        "full required window; provisional candidates (Insufficient "
+        f"evidence) must not be reported as confirmed. Provisional "
+        f"identities in this snapshot: {identity_counts['provisional']}.",
+        "SCPs/RCPs and session policies are outside the "
+        "effective-permission set unless supplied to the evaluator, so "
+        "grants they would deny can still appear as allowed here.",
+        "Read-only export of the saved snapshot and stores exactly as last "
+        "written: the exporter made no AWS calls, applied no candidate "
+        "policy and did not re-reconcile findings. Candidate policy "
+        "documents are not in the bundle; only the summary above is.",
+        "Account IDs are masked to ****last4 throughout the bundle; the "
+        "full account ID is deliberately not recorded.",
+    ]
+    return lines
+
+
+def _executive_summary(origin, origin_basis, snapshot, scan, identity_counts,
+                       finding_counts, rows, finding_rows, candidates):
+    """(sections, manifest record) for the report.pdf first page(s)."""
+    severity = _ordered_severity_counts(finding_rows)
+    open_total = finding_counts["by_state"].get("Open", 0)
+    top_risks = _top_risks(rows, finding_rows)
+    steps = _next_steps(origin, snapshot, scan, identity_counts,
+                        finding_counts, top_risks, candidates)
+    origin_label = {"synthetic_demo": "SYNTHETIC DEMO DATA - synthetic_demo",
+                    "live": "live (live_scan stamp)",
+                    "unknown": "UNKNOWN - not live evidence"}[origin]
+    header = [
+        f"AWS project {masked_project(snapshot['project_id'])} / {snapshot['region']}",
+        f"Data origin / {origin_label}",
+        f"Saved scan {snapshot['collected_at']} / "
+        f"{snapshot['collection_status']} coverage"
+        + (" / Stale at export" if scan["stale"] else ""),
+        f"Identities / {identity_counts['total']}   "
+        f"Stored findings / {finding_counts['total']} (Open {open_total})",
+    ]
+    severity_lines = [
+        "; ".join(f"{name}: {count}" for name, count in severity.items()),
+        "Counts cover all stored findings in the bundle (every state); "
+        "by state: " + (", ".join(f"{key} {value}" for key, value in
+                                  finding_counts["by_state"].items()) or "none")
+        + "; by type: " + (", ".join(f"{key} {value}" for key, value in
+                                     finding_counts["by_type"].items()) or "none")
+        + ".",
+    ]
+    if finding_counts["total"] == 0:
+        severity_lines.append(
+            "No stored findings were exported. That is an absence of stored "
+            "findings, not a clean bill of health (see Honesty limits).")
+    if top_risks:
+        risk_lines = []
+        for index, item in enumerate(top_risks[:TOP_RISKS_LIMIT], 1):
+            lower, upper = item["risk_bounds"]
+            risk_lines.append(
+                f"{index}. {item['name']} ({item['identity']}) - "
+                f"risk {item['risk_band']} (bounds {_fmt_bound(lower)} to "
+                f"{_fmt_bound(upper)}), lifecycle {item['lifecycle'] or 'not assessed'}"
+                + (", provisional" if item["provisional"] else "")
+                + f", {item['open_findings']} open finding(s). "
+                f"Reason: {item['reason']}")
+        if len(top_risks) > TOP_RISKS_LIMIT:
+            risk_lines.append(
+                f"+{len(top_risks) - TOP_RISKS_LIMIT} more ranked identities in evidence-manifest.json (executive_summary.top_risks).")
+    else:
+        risk_lines = ["No open findings and no identity at Medium or higher "
+                      "risk band in the saved evidence."]
+    drafts = sorted((item for item in candidates["items"] if item["removed"]),
+                    key=lambda item: (-len(item["removed"]),
+                                      str(item["name"] or "").casefold(),
+                                      str(item["identity"] or "")))
+    candidate_lines = [
+        f"Candidate drafts: {candidates['drafts']} of {len(candidates['items'])} "
+        f"identities; removed action/resource pairs: "
+        f"{candidates['removed_action_pairs']}; ineligible: "
+        f"{candidates['ineligible']}; unavailable/not assessed: "
+        f"{candidates['unavailable_or_not_assessed']}.",
+        "Removed actions: " + (", ".join(
+            f"{action} x{count}" for action, count in
+            candidates["removed_actions"].items()) or "none") + ".",
+        "Validation statuses: " + ", ".join(
+            f"{status} {count}" for status, count in
+            candidates["validation_statuses"].items()) + ". Drafts are "
+        "Unverified unless a saved in-scope validation report says "
+        "otherwise; the exporter ran no AWS validation.",
+    ]
+    for item in drafts[:CANDIDATE_LIST_LIMIT]:
+        removed = "; ".join(f"{entry['action']} on {entry['resource']}"
+                            for entry in item["removed"])
+        candidate_lines.append(
+            f"- {item['name']} ({item['identity']}): draft removes {removed}; "
+            f"validation status: {item['validation_status']}.")
+    if len(drafts) > CANDIDATE_LIST_LIMIT:
+        candidate_lines.append(
+            f"+{len(drafts) - CANDIDATE_LIST_LIMIT} more draft(s) in "
+            "evidence-manifest.json (executive_summary.candidates).")
+    if not drafts:
+        candidate_lines.append(
+            "No candidate draft is supported by the saved evidence; see "
+            "per-identity reasons in evidence-manifest.json "
+            "(executive_summary.candidates).")
+    sections = [
+        ("", header),
+        ("Findings by severity", severity_lines),
+        ("Top risks", risk_lines),
+        ("Candidate policies", candidate_lines),
+        ("Next steps checklist", steps),
+        ("Honesty limits", _honesty_limits(origin, origin_basis, snapshot,
+                                           scan, identity_counts)),
+    ]
+    record = {
+        "findings_by_severity": severity,
+        "open_findings": open_total,
+        "top_risks": top_risks,
+        "candidates": candidates,
+        "next_steps": steps,
+    }
+    return mask_value(sections), mask_value(record)
+
 
 
 def _summary_lines(origin, identity_counts, finding_counts):
@@ -405,6 +791,14 @@ def create_bundle(data_dir=None, snapshot_path=None, output_dir=None, name=None,
     scan = scan_age(snapshot, settings)
     identity_counts = _identity_counts(snapshot, rows)
     finding_counts = _finding_counts(finding_rows)
+    try:
+        candidates = _candidate_summary(snapshot, rows, data_dir, activity_path)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise BundleError(f"could not summarise candidate policies from the "
+                          f"saved evidence: {mask_text(str(exc))}") from exc
+    executive_sections, executive_record = _executive_summary(
+        origin, origin_basis, snapshot, scan, identity_counts,
+        finding_counts, rows, finding_rows, candidates)
 
     meta = reports.metadata(snapshot, scan, {"export": "audit report bundle"},
                             findings.digest(snapshot))
@@ -420,7 +814,8 @@ def create_bundle(data_dir=None, snapshot_path=None, output_dir=None, name=None,
         "findings.csv", meta, FINDING_FIELDS, _finding_rows(finding_rows)).body
     report_pdf = reports.findings_pdf(
         meta, masked_findings,
-        summary=_summary_lines(origin, identity_counts, finding_counts)).body
+        summary=_summary_lines(origin, identity_counts, finding_counts),
+        executive=executive_sections).body
 
     manifest = {
         "bundle_format_version": BUNDLE_FORMAT_VERSION,
@@ -449,6 +844,7 @@ def create_bundle(data_dir=None, snapshot_path=None, output_dir=None, name=None,
             "store_present": findings_store.is_file(),
             "truncated": len(finding_rows) >= FINDINGS_LIMIT,
         },
+        "executive_summary": executive_record,
         "coverage": _coverage(snapshot, activity_path),
         "honesty_notes": _honesty_notes(
             origin, snapshot, scan, identity_counts,

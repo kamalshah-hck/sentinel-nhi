@@ -79,16 +79,20 @@ def metadata(snapshot, scan, filters, version):
     }
 
 
-def findings_pdf(meta, rows, summary=()):
+def findings_pdf(meta, rows, summary=(), executive=()):
     """Findings PDF; ``summary`` lines (audit bundle) render under the
-    matching-findings count, before the per-finding blocks."""
+    matching-findings count, before the per-finding blocks.
+
+    ``executive`` is an iterable of ``(heading, lines)`` sections (audit
+    bundle) rendered as the first page(s), before the findings report;
+    an empty heading renders its lines without a section title."""
     from reportlab import __file__ as reportlab_path
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
     from reportlab.lib.styles import ParagraphStyle
-    from reportlab.platypus import KeepTogether, Paragraph, SimpleDocTemplate, Spacer
+    from reportlab.platypus import KeepTogether, PageBreak, Paragraph, SimpleDocTemplate, Spacer
 
     fonts = Path(reportlab_path).parent / "fonts"
     regular, bold = "SentinelReportRegular", "SentinelReportBold"
@@ -121,7 +125,15 @@ def findings_pdf(meta, rows, summary=()):
         canvas.drawRightString(A4[0] - 46, 22, f"Page {doc.page}")
 
     filters = ", ".join(f"{key} = {value}" for key, value in meta["filters"].items() if value) or "All visible findings"
-    story = [
+    story = []
+    if executive:
+        story.append(paragraph("Executive summary", title))
+        for heading, lines in executive:
+            if heading:
+                story.append(paragraph(heading, section))
+            story.extend(paragraph(line) for line in lines)
+        story.append(PageBreak())
+    story += [
         paragraph("Findings report", title),
         paragraph(f"AWS project {meta['project_id']}  /  {meta['region']}"),
         *([paragraph("SYNTHETIC DEMO DATA \u2014 generated fixture, not live AWS evidence.")] if meta.get("synthetic") else []),

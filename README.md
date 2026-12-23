@@ -48,7 +48,8 @@ not remediate or change monitored permissions.
 > scope is one lab account, and this is not a production or
 > auto-remediation claim. Still open, plainly: no scheduler host is
 > deployed running the ≤15-minute cycle continuously, the Docker
-> image below is packaged but not yet built, webhook alert delivery
+> image below is built/smoke-tested only via buildah on the dev VM
+> (not yet under Docker/compose on a deployment host), webhook alert delivery
 > is locally tested but not yet verified against a live receiver,
 > and participant usability testing is owed (accessibility so far
 > is a code-side pass). M7 risk
@@ -140,10 +141,14 @@ non-local deployment.
 `Dockerfile` + `docker-compose.yml` package the dashboard and the
 scheduled-refresh runner as one image (Python 3.12 slim, non-root
 user, read-only root filesystem, `/tmp` tmpfs, all capabilities
-dropped). **Honest status: the image has not been built in CI or on
-the development VM (Docker is not installed there)** — the packaging
-is statically tested (`tests/test_deployment_packaging.py`), but you
-must build and smoke-test it on the deployment host:
+dropped). **Honest status: the image was built and `/health`-smoke-tested on
+2026-12-23 on the development VM via buildah** (chroot isolation, vfs
+storage — Docker is not installed there, and podman overlay/crun are
+blocked in that VM; the verify build added the VM egress-proxy CA so
+pip could verify PyPI through the proxy, the only deviation). The
+packaging is also statically tested
+(`tests/test_deployment_packaging.py`). Docker/compose on a real
+deployment host are still untested, so build and smoke-test there:
 
 ```bash
 docker compose build
@@ -258,7 +263,10 @@ for live entry points.
 
 `sentinel_nhi.report_bundle` exports one reviewable evidence bundle
 from the saved snapshot and stores — no AWS calls, no re-reconciling:
-`report.pdf` (findings with an inventory summary), `inventory.csv`
+`report.pdf` (executive summary first page(s) — findings by
+severity, top risks, candidate policy summary, next steps checklist
+and honesty limits — then findings with an inventory summary),
+`inventory.csv`
 (lifecycle, provisional flag, bounds-first risk), `findings.csv`, and
 `evidence-manifest.json` (snapshot provenance, identity/finding
 counts, coverage including recorded activity-coverage windows,
@@ -291,7 +299,10 @@ python -m sentinel_nhi.report_bundle --output-dir ./exports --zip
 `--snapshot PATH` exports a snapshot file other than
 `<data-dir>/inventory.json` (stores still come from `--data-dir`),
 and `--name NAME` overrides the dated default bundle name. Candidate
-policy drafts are deliberately not in the bundle; they stay
+policy documents are deliberately not in the bundle; only a read-only
+summary (drafts, removed actions, validation status — `Unverified`
+unless a saved in-scope validation report records a stronger status)
+appears in the executive summary and manifest. Drafts stay
 human-reviewed and are exported per identity from the dashboard.
 
 ## Accessibility (NFR-USE, code-side pass)

@@ -1,11 +1,13 @@
 """Audit report bundle: synthetic labelled, masked, hash-verified."""
 
+import base64
 import csv
 import hashlib
 import io
 import json
 import re
 import zipfile
+import zlib
 from datetime import datetime, timezone
 
 import pytest
@@ -21,6 +23,35 @@ def seeded(tmp_path_factory):
     directory = tmp_path_factory.mktemp("bundle-demo-data")
     demo.seed(directory)
     return directory
+
+
+def _pdf_pages(path):
+    """Extract reportlab PDF text per page (ASCII85+Flate content streams).
+
+    Literal Tj strings are decoded and whitespace-normalised, so wrapped
+    lines assert as single sentences. Non-ASCII glyphs reportlab maps to
+    control codes are dropped.
+    """
+    pages = []
+    for match in re.finditer(rb"stream\r?\n(.*?)endstream",
+                             path.read_bytes(), re.S):
+        try:
+            data = zlib.decompress(base64.a85decode(match.group(1).strip(),
+                                                    adobe=True))
+        except (ValueError, zlib.error):
+            continue
+        if b" Tj" not in data:
+            continue
+        lines = []
+        for string in re.findall(rb"\((?:\\.|[^\\()])*\) Tj", data):
+            body = re.sub(rb"\\([0-7]{1,3})",
+                          lambda item: bytes([int(item.group(1), 8)]),
+                          string[1:-4])
+            body = body.replace(rb"\(", b"(").replace(rb"\)", b")")
+            lines.append(body.decode("latin-1"))
+        text = "".join(char for char in " ".join(lines) if ord(char) >= 32)
+        pages.append(re.sub(r"\s+", " ", text))
+    return pages
 
 
 def _csv_rows(path):
@@ -194,3 +225,99 @@ def test_masking_and_refusals(seeded, tmp_path):
     assert report_bundle.main(["--data-dir", str(tmp_path / "nope"),
                                "--output-dir", str(tmp_path)]) == 2
     assert not list(tmp_path.glob(".sentinel-nhi-audit*"))  # no staging leftovers
+
+
+def test_executive_summary_is_first_pages(seeded, tmp_path):
+    result = report_bundle.create_bundle(
+        data_dir=seeded, output_dir=tmp_path, name="exec", now=NOW)
+    pages = _pdf_pages(result["bundle_dir"] / "report.pdf")
+    assert len(pages) >= 3
+    executive = " ".join(pages[:2])
+    # Executive summary leads; the findings report starts after it.
+    assert "Executive summary" in pages[0]
+    assert "Findings report" not in executive
+    assert any("Findings report" in page for page in pages[2:])
+    for heading in ("Findings by severity", "Top risks", "Candidate policies",
+                    "Next steps checklist", "Honesty limits"):
+        assert heading in executive, heading
+    # Severity counts match the stored findings and the manifest record.
+    stored = findings.list_findings(seeded / "baseline-monitor.sqlite3",
+                                    demo.PROJECT_ID, demo.REGION, limit=10000)
+    record = result["manifest"]["executive_summary"]
+    assert record["findings_by_severity"] == {
+        "Critical": 0, "High": 2, "Medium": 4, "Low": 0,
+        "Uncertain": 0, "Experimental": 0}
+    assert sum(record["findings_by_severity"].values()) == len(stored) == 6
+    assert "Critical: 0; High: 2; Medium: 4; Low: 0" in executive
+    assert record["open_findings"] == 6
+    # Top risks: highest severity first, deterministic, with reasons.
+    assert [row["name"] for row in record["top_risks"]] == [
+        "Demo-Lambda-Role", "Demo-Orphan-Role",
+        "demo-legacy-uploader", "Demo-ECS-Role"]
+    assert executive.index("Demo-Lambda-Role") < executive.index("Demo-Orphan-Role")
+    assert "High Grant drift" in executive
+    assert "High Orphan" in executive
+    # Candidate summary: drafts, removed actions, validation status.
+    candidates = record["candidates"]
+    assert candidates["drafts"] == 2
+    assert candidates["removed_actions"] == {
+        "dynamodb:PutItem": 1, "s3:DeleteObject": 1, "s3:PutObject": 1}
+    assert candidates["validation_statuses"] == {"Ineligible": 3, "Unverified": 2}
+    assert "Candidate drafts: 2 of 5 identities" in executive
+    assert "s3:PutObject" in executive and "s3:DeleteObject" in executive
+    assert "validation status: Unverified" in executive
+    # Checklist + honesty limits, origin from the snapshot stamp only.
+    assert "[ ] Review the 2 Critical/High" in executive
+    assert "SYNTHETIC DEMO DATA" in executive
+    assert "synthetic_demo" in executive
+    assert "FR-20 miss disclosed" in executive
+    assert "25% worst scenario" in executive
+    assert "Provisional orphans are not confirmed orphans" in executive
+    assert "SCPs/RCPs and session policies" in executive
+    assert "~83%" in executive and "~30%" in executive
+    # Masking holds in the extracted PDF text, not just the raw bytes.
+    assert not ACCOUNT_ID.search(" ".join(pages))
+    assert "****1111" in executive
+    assert not ACCOUNT_ID.search(json.dumps(record))
+
+
+def test_executive_summary_zero_findings_and_origin_labels(seeded, tmp_path):
+    # No findings/activity stores: zero findings must render gracefully.
+    empty = tmp_path / "empty-data"
+    empty.mkdir()
+    result = report_bundle.create_bundle(
+        data_dir=empty, snapshot_path=seeded / "inventory.json",
+        output_dir=tmp_path / "out", name="zero", now=NOW)
+    pages = _pdf_pages(result["bundle_dir"] / "report.pdf")
+    executive = " ".join(pages[:2])
+    assert result["manifest"]["findings"]["total"] == 0
+    assert result["manifest"]["executive_summary"]["findings_by_severity"] == {
+        "Critical": 0, "High": 0, "Medium": 0, "Low": 0,
+        "Uncertain": 0, "Experimental": 0}
+    assert "No stored findings were exported" in executive
+    assert "not a clean bill of health" in executive
+    assert "Candidate policies" in executive
+    assert "Next steps checklist" in executive
+    assert not ACCOUNT_ID.search(" ".join(pages))
+
+    # Origin label follows the stamp: unknown stays unknown, live only
+    # from the live_scan marker (never guessed from the identities).
+    snapshot = json.loads((seeded / "inventory.json").read_text())
+    for label, markers, expected in (
+            ("unknown", {}, "Origin: UNKNOWN"),
+            ("live", {"data_origin": "live_scan", "synthetic": False},
+             "Origin: live")):
+        variant = {**snapshot, **markers}
+        if label == "unknown":
+            variant.pop("data_origin", None)
+            variant.pop("synthetic", None)
+        path = tmp_path / f"{label}.json"
+        path.write_text(json.dumps(variant))
+        bundle = report_bundle.create_bundle(
+            data_dir=seeded, snapshot_path=path,
+            output_dir=tmp_path / label, name=label, now=NOW)
+        text = " ".join(_pdf_pages(bundle["bundle_dir"] / "report.pdf")[:2])
+        assert bundle["manifest"]["data_origin"] == label
+        assert expected in text
+        if label == "unknown":
+            assert "must not be presented as live AWS evidence" in text
