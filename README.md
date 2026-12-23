@@ -20,7 +20,7 @@ not remediate or change monitored permissions.
 > original ≈71% estimate; twelve requirements remain capped at 0.75
 > because their acceptance gates are unmet, and the anomaly module
 > is experimental); the stable demonstration scope is ≈30% (a
-> selected subset, not the total). Local test suite: 297/297 pytest
+> selected subset, not the total). Local test suite: 305/305 pytest
 > (no AWS calls). Findings carry a triage workflow (status, owner,
 > due date, severity-based SLA with overdue tracking) surfaced in the
 > UI, API and report bundle; the dashboard API is rate-limited with
@@ -522,7 +522,9 @@ first re-described; the harness now polls up to 120s for
 INACTIVE/not-found and records the final state, and uses unique
 per-run fixture names (strict prefix validation, cleanup only its
 own names) so a previous run's lingering INACTIVE record cannot
-block a rerun. Live rerun pending. The remaining binding
+block a rerun. The rerun at `f982812` on 2026-12-23 exited 0
+with status verified: binding verified, cleanup complete, service
+INACTIVE and absent-verified. The remaining binding
 paths (ECS running tasks, EC2 instance-to-profile
 association) and the multi-region
 merge above are
