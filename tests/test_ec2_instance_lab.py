@@ -97,7 +97,7 @@ class FakeEC2:
     def __init__(self, *, group_exists=False, tagged_instance=False,
                  pending_polls=1, instance_overrides=None,
                  profile_lag_failures=0, sg_delete_dependency=0,
-                 fail_run=False):
+                 fail_run=False, shutting_down_polls=0):
         self.calls = []
         self.group_exists = group_exists
         self.group = None  # created group dict
@@ -108,7 +108,11 @@ class FakeEC2:
         self.profile_lag_failures = profile_lag_failures
         self.sg_delete_dependency = sg_delete_dependency
         self.fail_run = fail_run
+        # Describes after terminate that still report shutting-down
+        # before flipping to terminated (None = never terminates).
+        self.shutting_down_polls = shutting_down_polls
         self._describes = 0
+        self._terminate_describes = 0
 
     def describe_vpcs(self, Filters):
         self.calls.append(("describe_vpcs", Filters))
@@ -147,7 +151,7 @@ class FakeEC2:
     def delete_security_group(self, GroupId):
         self.calls.append(("delete_security_group", GroupId))
         assert self.instance is None or \
-            self.instance["State"]["Name"] == "terminated", \
+            self.instance["State"]["Name"] in ("terminated", "shutting-down"), \
             "security group deleted before instance terminated"
         if self.sg_delete_dependency:
             self.sg_delete_dependency -= 1
@@ -165,6 +169,13 @@ class FakeEC2:
                     and self._describes > self.pending_polls):
                 instance["State"] = {"Name": "running"}
                 self.instance["State"] = {"Name": "running"}
+            if instance["State"]["Name"] == "shutting-down":
+                self._terminate_describes += 1
+                if (self.shutting_down_polls is not None
+                        and self._terminate_describes
+                        > self.shutting_down_polls):
+                    instance["State"] = {"Name": "terminated"}
+                    self.instance["State"] = {"Name": "terminated"}
             return {"Reservations": [{"Instances": [instance]}]}
         if self.tagged_instance:
             return {"Reservations": [{"Instances": [
@@ -212,7 +223,7 @@ class FakeEC2:
     def terminate_instances(self, InstanceIds):
         self.calls.append(("terminate_instances", tuple(InstanceIds)))
         assert InstanceIds == [INSTANCE_ID]
-        self.instance["State"] = {"Name": "terminated"}
+        self.instance["State"] = {"Name": "shutting-down"}
         return {"TerminatingInstances": [{"InstanceId": INSTANCE_ID}]}
 
 
@@ -254,6 +265,8 @@ def test_happy_path_verified_isolated_and_cleaned_up():
     assert report["status"] == "verified"
     assert report["cleanup_completed"] is True
     assert report["cleanup"]["instance_absent_verified"] is True
+    assert report["cleanup"]["instance_final_state"] == "terminated"
+    assert report["cleanup"]["instance_terminate_poll_attempts"] >= 1
     assert report["cleanup"]["profile_absent_verified"] is True
     assert report["cleanup"]["security_group_absent_verified"] is True
     assert report["instance_state"]["state"] == "running"
@@ -415,3 +428,31 @@ def test_invalid_run_id_rejected_before_any_aws_call():
                 FakeIAM(), ec2, FakeSSM(), scan_fn=snapshot_with_binding,
                 project_id=ACCOUNT, sleep_fn=lambda _: None, run_id=bad)
     assert ec2.calls == []
+
+
+def test_slow_shutting_down_polled_through_to_terminated():
+    # Live Wed 2026-12-23: instance still shutting-down when the
+    # cleanup wait expired; shutting-down is the normal transition
+    # into terminated and must be polled through (bounded 300s).
+    assert harness.TERMINATE_POLL_SECONDS == 300
+    ec2 = FakeEC2(shutting_down_polls=4)
+    report = run(ec2=ec2)
+    assert report["status"] == "verified"
+    assert report["cleanup_completed"] is True
+    assert report["cleanup"]["instance_final_state"] == "terminated"
+    assert report["cleanup"]["instance_terminate_poll_attempts"] == 5
+    assert ec2.instance["State"]["Name"] == "terminated"
+
+
+def test_terminate_timeout_honest_with_final_state():
+    ec2 = FakeEC2(shutting_down_polls=None)  # never terminates
+    report = run(ec2=ec2, cleanup_poll_seconds=10)
+    assert report["status"] == "incomplete"
+    assert report["cleanup_completed"] is False
+    assert report["cleanup"]["instance_terminated"] is False
+    assert report["cleanup"]["instance_final_state"] == "shutting-down"
+    assert report["cleanup"]["instance_terminate_poll_attempts"] == 3
+    assert any("final state 'shutting-down'" in e
+               for e in report["cleanup"]["errors"])
+    # Profile cleanup still attempted despite the stuck instance.
+    assert report["cleanup"]["profile_deleted"] is True

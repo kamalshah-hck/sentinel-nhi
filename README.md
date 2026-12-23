@@ -20,7 +20,7 @@ not remediate or change monitored permissions.
 > original ≈71% estimate; twelve requirements remain capped at 0.75
 > because their acceptance gates are unmet, and the anomaly module
 > is experimental); the stable demonstration scope is ≈30% (a
-> selected subset, not the total). Local test suite: 379/379 pytest
+> selected subset, not the total). Local test suite: 381/381 pytest
 > (no AWS calls). Findings carry a triage workflow (status, owner,
 > due date, severity-based SLA with overdue tracking) surfaced in the
 > UI, API and report bundle; the dashboard API is rate-limited with
@@ -62,7 +62,7 @@ not remediate or change monitored permissions.
 > thresholds under weight sensitivity (FR-20: br-09-v2 missed its
 > target at 25% worst scenario; br-09-v3 measures 0% on the original
 > cohort and 12.5% on a wider 64-profile cohort — see Scope exclusions);
-> M8 anomaly detection is experimental (expanded seeded eval 2026-12-23: union P/R/FPR 0.822/0.805/0.0203 at shipped threshold, per-technique targets unmet). EC2 instance-association and ECS running-task harnesses are fake-tested, live runs pending (billable fixtures, ~cents). Backup/restore drill passes 18/18 on synthetic data (`scripts/backup_restore_drill.py`). Synthetic demo data is always
+> M8 anomaly detection is experimental (expanded seeded eval 2026-12-23: union P/R/FPR 0.822/0.805/0.0203 at shipped threshold, per-technique targets unmet). ECS running-task harness live-verified 2026-12-23 (exit 0, 5 bindings, cleanup absent-verified). EC2 instance-association binding live-verified 2026-12-23, but that run exited 1 on cleanup timing (instance still shutting-down when the wait expired; later read-only check: terminated, security group/profile absent) — harness now polls shutting-down through to terminated for a bounded 300s and records the final state; clean-exit rerun pending. Backup/restore drill passes 18/18 on synthetic data (`scripts/backup_restore_drill.py`). Synthetic demo data is always
 > labelled `synthetic_demo` and is never live evidence.
 
 ## Quickstart (synthetic demo, zero AWS)
@@ -524,10 +524,19 @@ per-run fixture names (strict prefix validation, cleanup only its
 own names) so a previous run's lingering INACTIVE record cannot
 block a rerun. The rerun at `f982812` on 2026-12-23 exited 0
 with status verified: binding verified, cleanup complete, service
-INACTIVE and absent-verified. The remaining binding
-paths (ECS running tasks, EC2 instance-to-profile
-association) and the multi-region
-merge above are
+INACTIVE and absent-verified. Later on 2026-12-23 the ECS running-task harness
+(`sentinel_nhi.lab.check_ecs_running_task_lab`) was run live and
+exited 0 with status verified: 5 bindings verified and cleanup
+absent-verified. The EC2 instance-to-profile association harness
+(`sentinel_nhi.lab.check_ec2_instance_lab`) was also run live:
+binding verified, but exit 1 on cleanup timing -- the instance
+was still shutting-down when the cleanup wait expired (a later
+read-only check found it terminated, with the disposable security
+group and instance profile absent). The harness now polls
+shutting-down through to terminated for a bounded 300s and
+records `instance_final_state` + poll attempts; a clean-exit
+rerun is pending. The remaining multi-region
+merge is
 covered by fake-client tests
 (`tests/test_binding_coverage_multiregion.py`) and have not yet
 been live-verified against AWS; multi-region live behaviour is

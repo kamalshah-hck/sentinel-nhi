@@ -85,6 +85,11 @@ LAB_TAG = "ec2-instance-v1"
 TAGS = [{"Key": "Project", "Value": "Sentinel-NHI"},
         {"Key": "SentinelNHILab", "Value": LAB_TAG}]
 INSTANCE_TYPE = "t3.micro"
+# Bounded wait for shutdown -> terminated during cleanup. Live Wed
+# 2026-12-23 the instance was still shutting-down when a shorter
+# wait expired (later read-only check: terminated, SG/profile
+# absent), so cleanup polls a full 300s before honest failure.
+TERMINATE_POLL_SECONDS = 300
 # AWS-maintained public parameter: current AL2023 x86_64 AMI in-region.
 AMI_SSM_PARAMETER = ("/aws/service/ami-amazon-linux-latest/"
                      "al2023-ami-kernel-default-x86_64")
@@ -255,32 +260,48 @@ def _describe_instance(ec2, instance_id):
 
 
 def _poll_instance_state(ec2, instance_id, wanted, *, sleep_fn,
-                         poll_seconds, interval=5):
+                         poll_seconds, interval=5, state_sink=None):
     """Poll until the instance reaches ``wanted``; return (instance, polls).
 
-    Raises on a terminal state other than the wanted one, or timeout.
-    A not-found instance counts as terminated (absent) only when
-    ``wanted`` is ``terminated``.
+    Raises on a terminal state other than the wanted one, or timeout
+    (naming the last seen state). A not-found instance counts as
+    terminated (absent) only when ``wanted`` is ``terminated``.
+    ``shutting-down`` is the normal transition into ``terminated``
+    (live Wed 2026-12-23: it can persist past a short wait), so when
+    waiting for termination it is polled through, never treated as
+    failure; likewise ``stopping``/``stopped`` observed mid-terminate
+    are polled through until the bounded wait expires. ``state_sink``,
+    if given, is updated with ``final_state``/``poll_attempts`` on
+    every poll so cleanup reports the final state even on timeout.
     """
     attempts = max(1, int(poll_seconds // interval) + 1)
+    last_state = None
     for attempt in range(1, attempts + 1):
         instance = _describe_instance(ec2, instance_id)
         if instance is None:
+            if state_sink is not None:
+                state_sink.update(final_state="absent",
+                                  poll_attempts=attempt)
             if wanted == "terminated":
                 return None, attempt
             raise RuntimeError(f"Instance {instance_id} disappeared while "
                                f"waiting for {wanted}.")
         state = (instance.get("State") or {}).get("Name")
+        last_state = state
+        if state_sink is not None:
+            state_sink.update(final_state=state, poll_attempts=attempt)
         if state == wanted:
             return instance, attempt
-        if state in ("shutting-down", "terminated", "stopped", "stopping"):
+        if wanted != "terminated" and state in (
+                "shutting-down", "terminated", "stopped", "stopping"):
             raise RuntimeError(
                 f"Instance {instance_id} entered {state} while waiting "
                 f"for {wanted}.")
         if attempt < attempts:
             sleep_fn(interval)
     raise RuntimeError(f"Instance {instance_id} did not reach {wanted} "
-                       f"within {poll_seconds}s.")
+                       f"within {poll_seconds}s "
+                       f"(final state {last_state!r}).")
 
 
 def _create_isolated_security_group(ec2, names, vpc_id, created):
@@ -373,7 +394,8 @@ def _launch_instance(ec2, ssm, names, subnet_id, group_id, profile_arn,
 
 def run_ec2_instance_lab(iam, ec2, ssm, *, scan_fn, project_id,
                          region=REGION, sleep_fn=sleep, attempts=3,
-                         run_poll_seconds=300, cleanup_poll_seconds=300,
+                         run_poll_seconds=300,
+                         cleanup_poll_seconds=TERMINATE_POLL_SECONDS,
                          run_id=None):
     """Create, verify, and always clean up the EC2 instance fixtures.
 
@@ -486,9 +508,15 @@ def run_ec2_instance_lab(iam, ec2, ssm, *, scan_fn, project_id,
 
             def terminate():
                 ec2.terminate_instances(InstanceIds=[instance_id])
-                _poll_instance_state(
-                    ec2, instance_id, "terminated", sleep_fn=sleep_fn,
-                    poll_seconds=cleanup_poll_seconds)
+                sink = {}
+                try:
+                    _poll_instance_state(
+                        ec2, instance_id, "terminated", sleep_fn=sleep_fn,
+                        poll_seconds=cleanup_poll_seconds, state_sink=sink)
+                finally:
+                    cleanup["instance_final_state"] = sink.get("final_state")
+                    cleanup["instance_terminate_poll_attempts"] = sink.get(
+                        "poll_attempts")
             step("instance_terminated", terminate, "terminate_instances")
             if cleanup["instance_terminated"]:
                 cleanup["instance_absent_verified"] = True
