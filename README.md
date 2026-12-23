@@ -55,9 +55,9 @@ not remediate or change monitored permissions.
 > scope is one lab account, and this is not a production or
 > auto-remediation claim. Still open, plainly: scheduler-host Terraform IaC exists (`deploy/scheduler-host/`, validate-only, not applied) but no scheduler host is
 > deployed running the ≤15-minute cycle continuously, the Docker
-> image below is compose-built via podman-compose on the dev VM
-> (`compose up` itself blocked there; not yet under Docker on a
-> deployment host), webhook alert delivery
+> image below is compose-built and compose-upped via podman-compose
+> on the dev VM with host-networking workarounds (bridge/port
+> publishing and Docker on a deployment host still untested), webhook alert delivery
 > is locally tested but not yet verified against a live receiver,
 > and participant usability testing is owed (accessibility so far
 > is a code-side pass plus automated DOM checks (`scripts/a11y_dom_checks.py`, 0 violations on 8 pages; screen-reader/participant testing not done)). M7 risk
@@ -151,15 +151,20 @@ non-local deployment.
 `Dockerfile` + `docker-compose.yml` package the dashboard and the
 scheduled-refresh runner as one image (Python 3.12 slim, non-root
 user, read-only root filesystem, `/tmp` tmpfs, all capabilities
-dropped). **Honest status: `compose build` was verified on 2026-12-23 via
-podman-compose on the development VM and the built image serves
-`/health`** (run via buildah chroot isolation, vfs storage — Docker
-is not installed there and normal container start is blocked in
-that VM; the verify build added the VM egress-proxy CA so pip could
-verify PyPI through the proxy, the only deviation). The packaging
-is also statically tested (`tests/test_deployment_packaging.py`).
-`compose up` with port publishing, and Docker on a real deployment
-host, are still untested, so build and smoke-test there:
+dropped). **Honest status: `compose build` and `compose up` were
+verified on 2026-12-23 via podman-compose on the development VM**
+(app serving `/health` and `/` on 127.0.0.1:8791, demo seed via
+`compose run` into the data volume, scheduler fail-fast without an
+account ID, clean `compose down -v`). That VM needs workarounds a
+normal host does not — vfs storage, cgroups disabled,
+`keyring = false` in containers.conf, host networking via an
+override file, and the VM egress-proxy CA mounted for pip (the only
+build deviation) — because its overlay/bridge networking
+(netavark), slirp4netns netns switch, and exec-into-container
+(healthcheck reporting) are broken there. So bridge networking with
+port publishing, compose-reported `(healthy)` status, and Docker on
+a real deployment host are still untested; build and smoke-test
+there:
 
 ```bash
 docker compose build
@@ -173,16 +178,20 @@ Seed the labelled synthetic demo (zero AWS), or run a live discovery
 first and then create the Administrator:
 
 ```bash
-# Synthetic demo admin (local/demo only; choose your own password):
-SENTINEL_NHI_DEMO_ADMIN_PASSWORD='<choose-one>' \
-  docker compose run --rm -e SENTINEL_NHI_DEMO_ADMIN_PASSWORD app \
-  python -m sentinel_nhi.demo
+# Synthetic demo admin (local/demo only; choose your own password).
+# The -e NAME="$NAME" form works under both docker compose and
+# podman-compose (the latter rejects a bare -e NAME):
+export SENTINEL_NHI_DEMO_ADMIN_PASSWORD='<choose-one>'
+docker compose run --rm \
+  -e SENTINEL_NHI_DEMO_ADMIN_PASSWORD="$SENTINEL_NHI_DEMO_ADMIN_PASSWORD" \
+  app python -m sentinel_nhi.demo
 
 # Live instead: discovery under ambient credentials, then admin setup
 # (interactive prompts; answer yes to Analyst):
-SENTINEL_NHI_PROJECT_ID=<12-digit account id> \
-  docker compose run --rm -e SENTINEL_NHI_PROJECT_ID app \
-  python -m sentinel_nhi.discovery
+export SENTINEL_NHI_PROJECT_ID=<12-digit account id>
+docker compose run --rm \
+  -e SENTINEL_NHI_PROJECT_ID="$SENTINEL_NHI_PROJECT_ID" \
+  app python -m sentinel_nhi.discovery
 docker compose run --rm app python -m sentinel_nhi.access
 ```
 
@@ -269,15 +278,30 @@ App-only compose is zero-config: the scheduler's project-ID
 requirement is enforced by the scheduler at startup, not by compose
 interpolation (podman-compose interpolates profiled-out services
 and would otherwise block the dashboard). Verified 2026-12-23 with
-podman-compose on the development VM: `compose build app` succeeds
-and the built image serves `/health` (run via buildah chroot
-isolation; that VM forbids the network-namespace/keyring operations
-a normal container start needs, so `compose up`, port publishing
-and compose-reported health status could not be exercised there).
-The scheduler without `SENTINEL_NHI_PROJECT_ID` exits 2 immediately
-and scans nothing (verified in the built image). Docker itself has
-not been run — smoke-test `docker compose up` on the deployment
-host.
+podman-compose on the development VM, using the workarounds that VM
+needs (vfs storage in a workspace directory, `--cgroups=disabled`,
+`keyring = false` in containers.conf — without it crun fails with
+`create keyring ... Operation not permitted` — and a
+`network_mode: host` override): `compose build app` succeeds,
+`compose up -d app` serves `/health` and `/` (HTTP 200) on
+127.0.0.1:8791 as the non-root `sentinel` user with a read-only
+root filesystem, `compose run` seeds the synthetic demo into the
+shared data volume, and `compose down -v` cleans up. Exact
+failures without the workarounds, for the record: default overlay
+storage (`fuse-overlayfs: cannot mount`), pod creation (cgroup
+subtree_control write rejected), bridge networking
+(`netavark: invalid version number`, so port publishing could not
+be exercised), slirp4netns (netns switch `operation not permitted`,
+container stuck in Created), and healthcheck reporting
+(exec into the running container blocked, so status stays
+`starting` there even though the healthcheck command itself
+passes against the running app). Podman's default OCI image
+format also drops the Dockerfile `HEALTHCHECK` — build with
+`--format docker` under podman if you need the image-level
+healthcheck; compose defines its own. The scheduler without
+`SENTINEL_NHI_PROJECT_ID` fails fast and scans nothing (verified
+via `compose --profile live up scheduler`). Docker itself has not
+been run — smoke-test `docker compose up` on the deployment host.
 
 ### Audit report bundle
 
@@ -328,6 +352,56 @@ when it matches the exact identity, the exact draft policy hash,
 and the snapshot project/Region — a validation for a different
 candidate never upgrades a draft. Drafts stay
 human-reviewed and are exported per identity from the dashboard.
+
+Verify a downloaded bundle before trusting or forwarding it — the
+manifest's SHA-256 table catches tampered, missing or extra files,
+and an external checksum sidecar (kept or sent separately from the
+bundle) also covers the manifest itself, which cannot carry its own
+hash. Hashes are integrity evidence, not a signature:
+
+```bash
+python -m sentinel_nhi.report_bundle checksums exports/<bundle>.zip \
+  --output exports/<bundle>.sha256   # sidecar, outside the bundle
+python -m sentinel_nhi.report_bundle verify exports/<bundle>.zip \
+  --sha256sums exports/<bundle>.sha256
+# exit 0 = verified, 1 = tampered/missing/extra, 2 = usage or I/O error
+```
+
+See `docs/evidence-bundle-verification.md` for the full download and
+verification flow.
+
+### Findings export (SARIF 2.1.0)
+
+`sentinel_nhi.sarif_export` exports the saved findings as
+[SARIF 2.1.0](https://sarifweb.azurewebsites.net/) for
+code-scanning / findings-aggregation tools (GitHub code scanning,
+DefectDojo-style importers), and the dashboard serves the same
+document at `GET /reports/findings.sarif` with the findings
+filters. Findings are about AWS identities, not source lines, so
+each result carries a logical location (the masked identity ARN)
+instead of a file and line: one rule per finding type
+(`sentinel-nhi/<slug>`), level from severity (Critical/High
+`error`, Medium `warning`, Low/Uncertain/Experimental `note` —
+uncertain evidence gets a `security-severity` of 0.0, never an
+invented score), stable `partialFingerprints` so repeat uploads
+deduplicate, `baselineState: absent` for scanner-closed findings,
+and SARIF `suppressions` for suppressed / accepted-risk findings.
+Triage status, owner, SLA due date and evidence limits ride in
+result properties. Masking is the audit-export standard: account
+IDs `****last4`, access-key IDs, URLs and secret-shaped values
+redacted — the full account ID never appears. The exporter makes
+no AWS calls and does not re-reconcile; synthetic data is labelled
+in the invocation properties. A schema-ish structural check
+(`validate_sarif`) runs before every write; it is not validation
+against the official SARIF JSON schema. Exit codes: 0 ok,
+1 refused (output exists without `--force`), 2 usage/I/O error.
+
+```bash
+python -m sentinel_nhi.sarif_export --data-dir ./data \
+  --output findings.sarif            # all states, masked
+python -m sentinel_nhi.sarif_export --state Open --output - \
+  > open-findings.sarif              # stdout; summary on stderr
+```
 
 ## Accessibility (NFR-USE, code-side pass)
 
@@ -689,6 +763,24 @@ signed masked payload, HTTP 500 → backoff → byte-identical retry →
 verification reject by design, so the test injects a test-only
 transport and separately pins the production guard's behaviour.
 Delivery to a real external endpoint is still unverified.
+
+A local receiver test kit (`scripts/webhook_receiver.py`, standard
+library only) verifies the other half of the contract: it checks the
+`X-Sentinel-Signature` HMAC against `SENTINEL_NHI_WEBHOOK_SECRET`
+(read from the environment only), deduplicates on `Idempotency-Key`,
+and logs masked JSON lines (never the secret, signature or a full
+account ID):
+
+```bash
+SENTINEL_NHI_WEBHOOK_SECRET=<same secret as the sender> \
+  python scripts/webhook_receiver.py --once   # 127.0.0.1:8787/sentinel-webhook
+```
+
+The production sender refuses non-HTTPS/IP-literal/private
+destinations by design, so it will not POST to the loopback receiver
+directly; use the kit to verify payloads forwarded from an HTTPS
+endpoint you control, or POST to it locally while developing a
+receiver. See `docs/webhook-receiver-test-kit.md`.
 
 ## Lab harnesses (`sentinel_nhi/lab/`)
 

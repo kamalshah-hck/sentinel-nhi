@@ -52,10 +52,26 @@ failed export leaves the previous bundle intact. Output inside the
 data directory is refused, so a bundle can never pollute (or, with
 ``--force``, delete) the evidence stores it was built from.
 
-Exit codes: 0 success, 1 refused (existing bundle without ``--force``),
-2 usage or I/O error (missing/invalid snapshot, unsafe name, output
-inside the data directory, ...). Manifest hashes prove the bundle
-files were not altered after export; they are not a signature.
+Exit codes: 0 success, 1 refused (existing bundle without ``--force``)
+or verification failed, 2 usage or I/O error (missing/invalid
+snapshot, unsafe name, output inside the data directory, ...).
+Manifest hashes prove the bundle files were not altered after export;
+they are not a signature.
+
+Verify a downloaded bundle (directory or ``.zip``) against its
+manifest, and optionally against an external ``sha256sum``-format
+file that also covers the manifest itself (a manifest cannot carry
+its own hash, so consistent tampering of a file *and* its manifest
+entry is only caught by that external checksum file, kept or sent
+separately from the bundle)::
+
+    python -m sentinel_nhi.report_bundle verify <bundle-dir-or.zip>
+        [--sha256sums FILE] [--json]
+    python -m sentinel_nhi.report_bundle checksums <bundle-dir-or.zip>
+        [--output FILE]   # sha256sum lines for all four bundle files
+
+The legacy create invocation (no subcommand) is unchanged; ``create``
+is accepted as an explicit alias.
 """
 
 import argparse
@@ -978,7 +994,278 @@ def create_bundle(data_dir=None, snapshot_path=None, output_dir=None, name=None,
     return {"bundle_dir": bundle_dir, "zip_path": zip_path, "manifest": manifest}
 
 
-def main(argv=None):
+# ---------------------------------------------------------------- verify
+
+_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+_MASKED_PROJECT = re.compile(r"\*\*\*\*[0-9]{4}")
+_CHECKSUM_LINE = re.compile(r"([0-9a-fA-F]{64})[ \t]+\*?(.+?)\s*$")
+_TEXT_MEMBERS = (MANIFEST_NAME, "inventory.csv", "findings.csv")
+
+
+def _read_bundle_members(path):
+    """``({name: bytes}, [problems])`` for a bundle directory or zip.
+
+    Only the four flat bundle files are members; anything else (extra,
+    nested, duplicated or unsafe entries) is reported as a problem and
+    never extracted to disk. Raises BundleError (exit 2) only when the
+    input itself is missing or is neither a directory nor a readable
+    zip -- content problems are returned, not raised.
+    """
+    path = Path(path).expanduser()
+    if not path.exists():
+        raise BundleError(f"bundle not found: {path}")
+    members, problems = {}, []
+    if path.is_dir():
+        for entry in sorted(path.iterdir()):
+            if entry.is_dir() or entry.is_symlink():
+                problems.append(f"unexpected entry in bundle: {entry.name}")
+            elif entry.name in BUNDLE_FILES:
+                try:
+                    members[entry.name] = entry.read_bytes()
+                except OSError as exc:
+                    problems.append(f"unreadable bundle file {entry.name}: {exc}")
+            else:
+                problems.append(f"unexpected file in bundle: {entry.name}")
+        return members, problems
+    if not zipfile.is_zipfile(path):
+        raise BundleError(f"not a bundle directory or zip file: {path}")
+    try:
+        with zipfile.ZipFile(path) as archive:
+            names = [info.filename for info in archive.infolist()
+                     if not info.is_dir()]
+            # Accept a flat zip or one wrapping folder (create_bundle
+            # writes "<name>/<file>"); the manifest locates the prefix.
+            prefixes = {name[: -len(MANIFEST_NAME)] for name in names
+                        if name.endswith(MANIFEST_NAME)
+                        and "/" not in name[: -len(MANIFEST_NAME)].rstrip("/")}
+            prefix = prefixes.pop() if len(prefixes) == 1 else ""
+            seen = set()
+            for name in names:
+                if name in seen:
+                    problems.append(f"duplicate zip entry: {name}")
+                    continue
+                seen.add(name)
+                leaf = name[len(prefix):] if name.startswith(prefix) else name
+                if leaf in BUNDLE_FILES and "/" not in leaf:
+                    members[leaf] = archive.read(name)
+                else:
+                    problems.append(f"unexpected file in bundle: {name}")
+    except (OSError, zipfile.BadZipFile, RuntimeError) as exc:
+        raise BundleError(f"cannot read bundle zip {path}: {exc}") from exc
+    return members, problems
+
+
+def _parse_checksums(text):
+    """``({leaf_name: sha256}, [problems])`` from sha256sum-format text."""
+    entries, problems = {}, []
+    for number, line in enumerate(text.splitlines(), 1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        match = _CHECKSUM_LINE.fullmatch(line.strip())
+        if not match:
+            problems.append(f"sha256sums line {number} is malformed")
+            continue
+        leaf = match.group(2).replace("\\", "/").rstrip("/").split("/")[-1]
+        if leaf in entries:
+            problems.append(f"sha256sums lists {leaf} more than once")
+        entries[leaf] = match.group(1).lower()
+    return entries, problems
+
+
+def verify_bundle(path, sha256sums_path=None):
+    """Verify a bundle directory/zip against its evidence manifest.
+
+    Returns ``{ok, problems, checked, manifest}`` where ``checked`` is
+    a per-file list (name/sha256/size) and ``manifest`` is a masked
+    summary (origin, masked project, region, generated_at) or None.
+    ``ok`` is False -- never an exception -- for tampered, missing,
+    extra or malformed content, so callers can report every problem
+    at once. With ``sha256sums_path`` every bundle file, the manifest
+    included, must also match that external checksum file; keep or
+    transmit it separately from the bundle or it proves nothing.
+    Problem strings never echo file contents or account IDs.
+    """
+    members, problems = _read_bundle_members(path)
+    for name in BUNDLE_FILES:
+        if name not in members:
+            problems.append(f"missing bundle file: {name}")
+    checked = [{"name": name,
+                "sha256": hashlib.sha256(members[name]).hexdigest(),
+                "size_bytes": len(members[name])}
+               for name in BUNDLE_FILES if name in members]
+    actual = {entry["name"]: entry for entry in checked}
+
+    summary = None
+    manifest = None
+    if MANIFEST_NAME in members:
+        try:
+            manifest = json.loads(members[MANIFEST_NAME].decode("utf-8-sig"))
+        except (UnicodeDecodeError, ValueError):
+            problems.append(f"{MANIFEST_NAME} is not valid JSON")
+            manifest = None
+    if manifest is not None and not isinstance(manifest, dict):
+        problems.append(f"{MANIFEST_NAME} is not a JSON object")
+        manifest = None
+    if isinstance(manifest, dict):
+        if manifest.get("bundle_format_version") != BUNDLE_FORMAT_VERSION:
+            problems.append("unsupported bundle_format_version: "
+                            f"{manifest.get('bundle_format_version')!r}")
+        origin = manifest.get("data_origin")
+        if origin not in ("live", "synthetic_demo", "unknown"):
+            problems.append(f"unrecognized data_origin: {origin!r}")
+        if manifest.get("synthetic") is not (origin == "synthetic_demo"):
+            problems.append("synthetic flag disagrees with data_origin")
+        masked = manifest.get("project_id_masked")
+        if not isinstance(masked, str) or not _MASKED_PROJECT.fullmatch(masked):
+            problems.append("project_id_masked is not in ****last4 form")
+            masked = None
+        summary = {"data_origin": origin, "project_id_masked": masked,
+                   "region": manifest.get("region")
+                   if isinstance(manifest.get("region"), str) else None,
+                   "generated_at": manifest.get("generated_at")
+                   if isinstance(manifest.get("generated_at"), str) else None}
+        files = manifest.get("files")
+        if not isinstance(files, dict):
+            problems.append("manifest has no files hash table")
+        else:
+            expected = set(BUNDLE_FILES) - {MANIFEST_NAME}
+            for name in sorted(expected - set(files)):
+                problems.append(f"manifest does not list {name}")
+            for name in sorted(set(files) - expected):
+                problems.append(f"manifest lists unexpected file {name}")
+            for name in sorted(expected & set(files)):
+                entry = files[name]
+                if not isinstance(entry, dict) \
+                        or not isinstance(entry.get("sha256"), str) \
+                        or not _SHA256_HEX.fullmatch(entry["sha256"]) \
+                        or not isinstance(entry.get("size_bytes"), int) \
+                        or entry["size_bytes"] < 0:
+                    problems.append(f"manifest entry for {name} is malformed")
+                elif name in actual:
+                    if entry["sha256"] != actual[name]["sha256"]:
+                        problems.append(f"sha256 mismatch: {name} "
+                                        "(tampered or corrupted)")
+                    if entry["size_bytes"] != actual[name]["size_bytes"]:
+                        problems.append(f"size mismatch: {name}")
+    for name in _TEXT_MEMBERS:
+        if name in members and _ACCOUNT_ID.search(
+                members[name].decode("utf-8", errors="ignore")):
+            problems.append(f"unmasked 12-digit account ID in {name}")
+
+    if sha256sums_path is not None:
+        sums_path = Path(sha256sums_path).expanduser()
+        if not sums_path.is_file():
+            raise BundleError(f"sha256sums file not found: {sums_path}")
+        try:
+            entries, parse_problems = _parse_checksums(
+                sums_path.read_text(encoding="utf-8-sig"))
+        except (OSError, UnicodeDecodeError) as exc:
+            raise BundleError(f"cannot read sha256sums file: {exc}") from exc
+        problems.extend(parse_problems)
+        for name in BUNDLE_FILES:
+            if name not in entries:
+                problems.append(f"sha256sums does not list {name}")
+            elif name in actual and entries[name] != actual[name]["sha256"]:
+                problems.append(f"external sha256 mismatch: {name} "
+                                "(tampered or corrupted)")
+        for name in sorted(set(entries) - set(BUNDLE_FILES)):
+            problems.append(f"sha256sums lists unexpected file {name}")
+    return {"ok": not problems, "problems": problems,
+            "checked": checked, "manifest": summary}
+
+
+def bundle_checksums(path):
+    """sha256sum-format lines for all four bundle files (manifest too).
+
+    Write the result *outside* the bundle (a sidecar kept or sent
+    separately); inside the bundle it would be an unexpected file and
+    could be altered together with the bundle it is meant to check.
+    """
+    members, problems = _read_bundle_members(path)
+    missing = [name for name in BUNDLE_FILES if name not in members]
+    if missing or problems:
+        raise BundleError("cannot checksum an incomplete bundle: "
+                          + "; ".join(problems
+                                      + [f"missing {name}" for name in missing]))
+    return "".join(f"{hashlib.sha256(members[name]).hexdigest()}  {name}\n"
+                   for name in BUNDLE_FILES)
+
+
+def _verify_main(argv):
+    parser = argparse.ArgumentParser(
+        prog="python -m sentinel_nhi.report_bundle verify",
+        description="Verify a bundle directory or zip against its "
+                    "evidence manifest (and optional external sha256sums).")
+    parser.add_argument("bundle", type=Path,
+                        help="bundle directory or .zip file")
+    parser.add_argument("--sha256sums", type=Path, default=None,
+                        help="external sha256sum-format file covering all "
+                             "four bundle files, manifest included")
+    parser.add_argument("--json", action="store_true",
+                        help="print the result as JSON")
+    args = parser.parse_args(argv)
+    try:
+        result = verify_bundle(args.bundle, sha256sums_path=args.sha256sums)
+    except BundleError as exc:
+        print(f"Bundle verification failed: {exc}", file=sys.stderr)
+        return exc.exit_code
+    if args.json:
+        print(json.dumps(result, indent=2))
+    elif result["ok"]:
+        summary = result["manifest"] or {}
+        print(f"OK {args.bundle}: {len(result['checked'])} files verified "
+              f"(origin {summary.get('data_origin')}, project "
+              f"{summary.get('project_id_masked')}, region "
+              f"{summary.get('region')}, generated "
+              f"{summary.get('generated_at')})")
+        if summary.get("data_origin") == "synthetic_demo":
+            print("SYNTHETIC DEMO DATA — generated fixture, not live AWS evidence.")
+        elif summary.get("data_origin") == "unknown":
+            print("WARNING: data origin unknown — do not present as live AWS evidence.")
+    else:
+        print(f"FAILED {args.bundle}: {len(result['problems'])} problem(s)",
+              file=sys.stderr)
+        for problem in result["problems"]:
+            print(f"  - {problem}", file=sys.stderr)
+    return 0 if result["ok"] else 1
+
+
+def _checksums_main(argv):
+    parser = argparse.ArgumentParser(
+        prog="python -m sentinel_nhi.report_bundle checksums",
+        description="Print sha256sum lines for all four bundle files "
+                    "(manifest included) for a separately kept sidecar.")
+    parser.add_argument("bundle", type=Path,
+                        help="bundle directory or .zip file")
+    parser.add_argument("--output", type=Path, default=None,
+                        help="write to this file instead of stdout "
+                             "(must be outside the bundle; never overwrites)")
+    args = parser.parse_args(argv)
+    try:
+        text = bundle_checksums(args.bundle)
+        if args.output is None:
+            print(text, end="")
+        else:
+            bundle = args.bundle.expanduser().resolve()
+            output = args.output.expanduser().resolve()
+            if bundle.is_dir() and output.is_relative_to(bundle):
+                raise BundleError("refusing to write checksums inside the "
+                                  "bundle; keep the sidecar separate")
+            if output.exists():
+                raise BundleError(f"{args.output} already exists; "
+                                  "refusing to overwrite", exit_code=1)
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(text, encoding="utf-8")
+            print(f"Checksums: {args.output} (keep/send separately from the bundle)")
+    except (BundleError, OSError) as exc:
+        code = exc.exit_code if isinstance(exc, BundleError) else 2
+        print(f"Bundle checksums failed: {exc}", file=sys.stderr)
+        return code
+    return 0
+
+
+
+def _create_main(argv):
     parser = argparse.ArgumentParser(
         description="Export an audit report bundle (PDF + CSVs + evidence "
                     "manifest) from the saved snapshot; no AWS calls.")
@@ -1020,6 +1307,26 @@ def main(argv=None):
           f"{manifest['findings']['by_severity']}")
     print(f"  files: {', '.join(BUNDLE_FILES)} (hashes in {MANIFEST_NAME})")
     return 0
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "verify":
+        return _verify_main(argv[1:])
+    if argv and argv[0] == "checksums":
+        return _checksums_main(argv[1:])
+    if argv and argv[0] == "create":
+        return _create_main(argv[1:])
+    if argv and argv[0] in ("-h", "--help"):
+        print("usage: python -m sentinel_nhi.report_bundle "
+              "[create] [--data-dir DIR] [--snapshot PATH] "
+              "[--output-dir DIR] [--name NAME] [--zip] [--force]\n"
+              "       python -m sentinel_nhi.report_bundle verify "
+              "<bundle-dir-or.zip> [--sha256sums FILE] [--json]\n"
+              "       python -m sentinel_nhi.report_bundle checksums "
+              "<bundle-dir-or.zip> [--output FILE]")
+        return 0
+    return _create_main(argv)
 
 
 if __name__ == "__main__":

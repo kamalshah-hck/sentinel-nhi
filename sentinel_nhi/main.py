@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from sentinel_nhi import __version__, baseline, findings, http_security, paths, reports
+from sentinel_nhi import __version__, baseline, findings, http_security, paths, reports, sarif_export
 from sentinel_nhi.dashboard_api import analyst_mutation, guard, read_inventory, require, router
 from sentinel_nhi.directory import baseline_evidence, directory_rows, identity_evidence, risk_baseline_checks, scan_age
 
@@ -574,6 +574,26 @@ def finding_report(request: Request, filters: Annotated[FindingFilters, Query()]
     if len(rows) > 1000:
         raise HTTPException(422, "More than 1,000 findings match. Narrow the category or state filter.")
     return reports.findings_pdf(report_metadata(request, selected), rows)
+
+
+@app.get("/reports/findings.sarif")
+def finding_sarif_report(request: Request, filters: Annotated[FindingFilters, Query()]):
+    """Findings as masked SARIF 2.1.0 for code-scanning aggregators.
+
+    Same filters and 1,000-finding cap as the PDF report; account
+    IDs masked to ****last4 and secret-shaped evidence redacted
+    (sentinel_nhi.sarif_export), so the file can leave the dashboard.
+    """
+    selected = filters.model_dump()
+    rows = visible_findings(request, filters, limit=1001)
+    if len(rows) > 1000:
+        raise HTTPException(422, "More than 1,000 findings match. Narrow the category or state filter.")
+    document = sarif_export.build_sarif(rows, report_metadata(request, selected))
+    errors = sarif_export.validate_sarif(document)
+    if errors:
+        raise HTTPException(500, "SARIF export failed its structural check.")
+    return reports.attachment(json.dumps(document, indent=2) + "\n",
+                              "sentinel-findings.sarif", "application/sarif+json")
 
 
 @app.get("/reports/baseline-audit.csv")

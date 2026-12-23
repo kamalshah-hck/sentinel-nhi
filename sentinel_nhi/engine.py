@@ -4,11 +4,19 @@ from decimal import Decimal, InvalidOperation
 from ipaddress import ip_address, ip_network
 import re
 
-ENGINE_VERSION = "0.7.0"
+ENGINE_VERSION = "0.8.0"
 UNKNOWN_CONTEXT = object()
 ARN_KEYS = {"aws:principalarn", "aws:sourcearn"}
+# String-typed keys evaluated literally. aws:SourceAccount is the
+# confused-deputy account guard (StringEquals in resource/trust
+# policies); aws:SourceArn also takes the String* operators in real
+# policies, not only ArnEquals/ArnLike. Unlisted keys (aws:SourceOrgID,
+# aws:PrincipalOrgID, aws:CurrentTime, ...) stay unknown, so statements
+# using them remain Conditional rather than guessed.
 STRING_KEYS = {"s3:resourceaccount", "aws:requestedregion", "aws:principalaccount", "aws:sourcevpce",
-               "iam:passedtoservice", "sts:externalid", "aws:principalarn"}
+               "iam:passedtoservice", "sts:externalid", "aws:principalarn",
+               "aws:sourceaccount", "aws:sourcearn"}
+PRINCIPAL_TAG_PREFIX = "aws:principaltag/"
 BOOL_VALUES = {"true", "false"}
 NEGATION_ACTIONS = {
     "s3:getobject": "object", "s3:putobject": "object", "s3:deleteobject": "object",
@@ -20,6 +28,24 @@ S3_RESOURCE = re.compile(r"arn:aws:s3:::([a-z0-9][a-z0-9.-]{1,61}[a-z0-9])(?:/(.
 
 def values(value):
     return value if isinstance(value, list) else [value]
+
+
+def principal_tag_key(key):
+    """aws:PrincipalTag/<tag> with a concrete tag name; tag keys are
+    case-sensitive in AWS, and a wildcard/empty tag is not a key."""
+    if not key.startswith(PRINCIPAL_TAG_PREFIX):
+        return False
+    tag = key[len(PRINCIPAL_TAG_PREFIX):]
+    return bool(tag) and not any(char in tag for char in "*?${}")
+
+
+def normalize_condition_key(key):
+    """Condition key names are case-insensitive, except the tag name in
+    aws:PrincipalTag/<tag>, which AWS treats case-sensitively."""
+    lowered = key.lower()
+    if lowered.startswith(PRINCIPAL_TAG_PREFIX):
+        return PRINCIPAL_TAG_PREFIX + key[len(PRINCIPAL_TAG_PREFIX):]
+    return lowered
 
 
 def wildcard(value, pattern, ignore_case=False):
@@ -79,10 +105,16 @@ def condition_value(operator, key, actual, expected):
             return None
         return (actual is None or actual == "") == (candidates[0] == "true")
     oidc = key.endswith((":aud", ":sub")) and ("." in key or "/" in key)
-    if key in STRING_KEYS or key.startswith("aws:principaltag/") or oidc:
+    if key in STRING_KEYS or principal_tag_key(key) or oidc:
+        # A supplied-but-absent key (actual None) makes negated string
+        # operators true, matching AWS; a missing context entry is
+        # UNKNOWN_CONTEXT above and stays unknown instead.
         if operator in {"StringEquals", "StringNotEquals"}:
             matched = actual in candidates
             return not matched if operator == "StringNotEquals" else matched
+        if operator in {"StringEqualsIgnoreCase", "StringNotEqualsIgnoreCase"}:
+            matched = actual is not None and actual.casefold() in {value.casefold() for value in candidates}
+            return not matched if operator == "StringNotEqualsIgnoreCase" else matched
         if operator in {"StringLike", "StringNotLike"}:
             matched = actual is not None and any(wildcard(actual, pattern) for pattern in candidates)
             return not matched if operator == "StringNotLike" else matched
@@ -95,8 +127,10 @@ def condition_value(operator, key, actual, expected):
         "NumericGreaterThan": lambda x, y: x > y,
         "NumericGreaterThanEquals": lambda x, y: x >= y,
     }.get(operator)
-    if numeric and (key in STRING_KEYS or key == "aws:multifactorauthage"
-                    or key.startswith("aws:principaltag/") or oidc):
+    # Numeric operators only where the value is numeric-typed; applying
+    # them to account/ARN/region strings is not valid AWS typing, so
+    # those stay unknown (Conditional) instead of comparing digits.
+    if numeric and (key == "aws:multifactorauthage" or principal_tag_key(key) or oidc):
         if actual is None:
             return operator == "NumericNotEquals"
         try:
@@ -109,17 +143,19 @@ def condition_value(operator, key, actual, expected):
         compare = all if operator == "NumericNotEquals" else any
         return compare(numeric(number, value) for value in operands)
 
-    if key in ARN_KEYS and operator in {"ArnEquals", "ArnLike"}:
+    if key in ARN_KEYS and operator in {"ArnEquals", "ArnLike", "ArnNotEquals", "ArnNotLike"}:
         patterns = [arn_components(pattern) for pattern in candidates]
         if any(pattern is None for pattern in patterns):
             return None
         if actual is None:
-            return False
+            # Absent key: positive ARN operators are false, negated true.
+            return operator in {"ArnNotEquals", "ArnNotLike"}
         parts = arn_components(actual)
         if parts is None or "*" in actual or "?" in actual:
             return None
-        return any(all(wildcard(component, selector) for component, selector in zip(parts, pattern, strict=True))
-                   for pattern in patterns)
+        matched = any(all(wildcard(component, selector) for component, selector in zip(parts, pattern, strict=True))
+                      for pattern in patterns)
+        return not matched if operator in {"ArnNotEquals", "ArnNotLike"} else matched
 
     if operator == "Bool" and key == "aws:securetransport":
         if any(value not in BOOL_VALUES for value in candidates):
@@ -140,7 +176,7 @@ def condition_value(operator, key, actual, expected):
 def condition_match(conditions, context):
     normalized = {}
     for key, value in context.items():
-        key = key.lower()
+        key = normalize_condition_key(key)
         if key in normalized and normalized[key] != value:
             normalized[key] = UNKNOWN_CONTEXT
         else:
@@ -151,7 +187,7 @@ def condition_match(conditions, context):
             results.append(None)
             continue
         for key, expected in entries.items():
-            key = key.lower()
+            key = normalize_condition_key(key)
             results.append(condition_value(operator, key, normalized.get(key, UNKNOWN_CONTEXT), expected))
     return conjunction(results)
 

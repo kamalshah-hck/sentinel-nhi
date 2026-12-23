@@ -18,11 +18,18 @@
 # scheduler's single-instance flock makes a second scheduler safe
 # (it exits 3), but run only one.
 #
-# Honest status: `compose build` verified 2026-12-23 via
-# podman-compose and the built image serves /health (buildah chroot
-# run); `compose up`/port-publish could not run in that VM
-# (netns/keyring forbidden). Docker not yet run — smoke-test on
-# the deployment host. See README.
+# Honest status: verified 2026-12-23 via podman-compose on the dev
+# VM with workarounds that VM needs (vfs storage, cgroups disabled,
+# containers.conf keyring=false, host networking via an override
+# file): `compose build app`, `compose up -d app` serving /health
+# and / on 127.0.0.1:8791, `compose run` demo seed into the data
+# volume, scheduler fail-fast without SENTINEL_NHI_PROJECT_ID, and
+# `compose down -v` cleanup. Still not exercised there: bridge
+# networking/port publishing (netavark broken in that VM),
+# slirp4netns (netns switch not permitted), and compose-reported
+# health status (healthcheck exec into the running container is
+# blocked there; the healthcheck command itself passes). Docker
+# not yet run — smoke-test on the deployment host. See README.
 
 x-sentinel: &sentinel
   build:

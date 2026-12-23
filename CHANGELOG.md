@@ -17,8 +17,57 @@ in this section is pushed, tagged or released yet.
 
 ### Added
 
+- Policy condition evaluation expansion (engine 0.8.0, local):
+  `aws:SourceAccount` string operators (the confused-deputy guard),
+  `aws:SourceArn` String*/ArnNotEquals/ArnNotLike alongside
+  ArnEquals/ArnLike, `aws:PrincipalTag/<tag>` with case-sensitive
+  tag names and StringEqualsIgnoreCase/StringNotEqualsIgnoreCase,
+  absent-key negated-operator semantics, and numeric operators
+  restricted to numeric-typed keys. Unknown keys/operators
+  (aws:SourceOrgID, set operators, policy variables, type
+  mismatches) stay Conditional. Oracle-style local tests in
+  `tests/test_engine_conditions.py`; matching cases added to the
+  read-only live operator harness (`check_operators`, live
+  simulator rerun pending). The frozen 2,895-request oracle corpus
+  is unchanged.
+- Compose-up verification on the dev VM via podman-compose with
+  documented workarounds (vfs storage, cgroups disabled,
+  `keyring = false`, host-network override): build, up serving
+  `/health` + `/`, demo seed via `compose run`, scheduler
+  fail-fast, clean down. Bridge/port publishing, slirp4netns and
+  compose health reporting remain blocked in that VM (exact errors
+  in README); Docker on a deployment host still untested. README
+  `compose run -e` examples now use the `-e NAME="$NAME"` form
+  podman-compose accepts.
+- Evidence-bundle checksum manifest tool:
+  `python -m sentinel_nhi.report_bundle verify <bundle-dir-or.zip>
+  [--sha256sums FILE] [--json]` (tampered/missing/extra/malformed
+  content fails with every problem named; exit 1, usage/I/O exit 2)
+  and `... checksums <bundle> [--output FILE]`, a sha256sum-format
+  sidecar covering all four bundle files including the manifest
+  itself, refused inside the bundle or over an existing file. The
+  legacy create invocation is unchanged (`create` is an explicit
+  alias). Guide: `docs/evidence-bundle-verification.md`.
+- Webhook receiver test kit (`scripts/webhook_receiver.py`, standard
+  library only): loopback receiver verifying the
+  `X-Sentinel-Signature` HMAC (secret from the environment only),
+  deduplicating on `Idempotency-Key`, logging masked JSON lines, with
+  `--once`/`--timeout`/`--log-file`. It verifies the payload contract
+  locally; the production sender still refuses loopback/non-HTTPS
+  destinations, and delivery to a real external endpoint remains
+  unverified until an approved HTTPS test send is received. Guide:
+  `docs/webhook-receiver-test-kit.md`.
 - This changelog, and a single-sourced package version
   (`sentinel_nhi.__version__`, also the FastAPI app version).
+- Findings export as masked SARIF 2.1.0
+  (`python -m sentinel_nhi.sarif_export`, dashboard
+  `GET /reports/findings.sarif`): one rule per finding type,
+  severity-derived levels (Uncertain/Experimental score 0.0, never
+  an invented score), stable fingerprints, `baselineState: absent`
+  for scanner-closed findings, suppressions for suppressed /
+  accepted-risk findings, triage/SLA in result properties, account
+  IDs masked to `****last4` with secrets redacted, schema-ish
+  structural validation before every write (local).
 
 ### Changed
 

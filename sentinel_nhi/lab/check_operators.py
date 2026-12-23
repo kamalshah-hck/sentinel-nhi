@@ -38,6 +38,19 @@ def cases():
               "Condition": {"Bool": {"aws:SecureTransport": "false"}}}
     network = {"Effect": "Allow", "Action": READ, "Resource": BUCKET + "/*",
                "Condition": {"IpAddress": {"aws:SourceIp": ["192.0.2.0/24", "2001:db8::/32"]}}}
+    # Confused-deputy guards and principal tags (engine 0.8.0). The
+    # account/ARN/tag values are synthetic context entries, as with
+    # the region/IP cases above; no real account is referenced.
+    source_account = {"Effect": "Allow", "Action": READ, "Resource": BUCKET + "/*",
+                      "Condition": {"StringEquals": {"aws:SourceAccount": "111111111111"}}}
+    source_arn = {"Effect": "Allow", "Action": READ, "Resource": BUCKET + "/*",
+                  "Condition": {"ArnLike": {"aws:SourceArn":
+                                            "arn:aws:cloudtrail:*:111111111111:trail/*"}}}
+    source_arn_string = {"Effect": "Allow", "Action": READ, "Resource": BUCKET + "/*",
+                         "Condition": {"StringEquals": {"aws:SourceArn":
+                                                        "arn:aws:cloudtrail:ap-southeast-2:111111111111:trail/sentinel-trail"}}}
+    principal_tag = {"Effect": "Allow", "Action": READ, "Resource": BUCKET + "/*",
+                     "Condition": {"StringEquals": {"aws:PrincipalTag/Team": "Blue"}}}
     return [
         ("not_action_allowed", document(allow_except), READ, PUBLIC, {}, None),
         ("not_action_excluded", document(allow_except), WRITE, PUBLIC, {}, None),
@@ -62,6 +75,20 @@ def cases():
         ("ip_outside_denied", document(network), READ, PUBLIC, {"aws:SourceIp": "198.51.100.15"}, None),
         ("boundary_not_resource_deny", document(object_access), READ, PRIVATE, {}, document(skip_private)),
         ("boundary_not_resource_allow", document(object_access), READ, PUBLIC, {}, document(skip_private)),
+        ("source_account_allowed", document(source_account), READ, PUBLIC,
+         {"aws:SourceAccount": "111111111111"}, None),
+        ("source_account_foreign_denied", document(source_account), READ, PUBLIC,
+         {"aws:SourceAccount": "222222222222"}, None),
+        ("source_arn_arnlike_allowed", document(source_arn), READ, PUBLIC,
+         {"aws:SourceArn": "arn:aws:cloudtrail:ap-southeast-2:111111111111:trail/sentinel-trail"}, None),
+        ("source_arn_arnlike_foreign_denied", document(source_arn), READ, PUBLIC,
+         {"aws:SourceArn": "arn:aws:cloudtrail:ap-southeast-2:222222222222:trail/sentinel-trail"}, None),
+        ("source_arn_string_equals_allowed", document(source_arn_string), READ, PUBLIC,
+         {"aws:SourceArn": "arn:aws:cloudtrail:ap-southeast-2:111111111111:trail/sentinel-trail"}, None),
+        ("principal_tag_allowed", document(principal_tag), READ, PUBLIC,
+         {"aws:PrincipalTag/Team": "Blue"}, None),
+        ("principal_tag_mismatch_denied", document(principal_tag), READ, PUBLIC,
+         {"aws:PrincipalTag/Team": "Red"}, None),
     ]
 
 
