@@ -7,11 +7,13 @@ from sentinel_nhi.lab import check_ecs_service_lab as harness
 ACCOUNT = "111111111111"
 REGION = "ap-southeast-2"
 ROLE_ARN = f"arn:aws:iam::{ACCOUNT}:role/sentinel-nhi-lab/{harness.ECS_ROLE_NAME}"
-CLUSTER_ARN = f"arn:aws:ecs:{REGION}:{ACCOUNT}:cluster/{harness.CLUSTER_NAME}"
+RUN_ID = "testrun1"
+NAMES = harness.fixture_names(RUN_ID)
+CLUSTER_ARN = f"arn:aws:ecs:{REGION}:{ACCOUNT}:cluster/{NAMES['cluster']}"
 TASK_ARN = (f"arn:aws:ecs:{REGION}:{ACCOUNT}:task-definition/"
-            f"{harness.TASK_FAMILY}:1")
+            f"{NAMES['task_family']}:1")
 SERVICE_ARN = (f"arn:aws:ecs:{REGION}:{ACCOUNT}:service/"
-               f"{harness.CLUSTER_NAME}/{harness.SERVICE_NAME}")
+               f"{NAMES['cluster']}/{NAMES['service']}")
 
 
 class FakeIAM:
@@ -48,7 +50,7 @@ class FakeECS:
         self.fail_create_service = fail_create_service
 
     def _service(self, status):
-        return {"serviceName": harness.SERVICE_NAME, "serviceArn": SERVICE_ARN,
+        return {"serviceName": NAMES['service'], "serviceArn": SERVICE_ARN,
                 "status": status, "desiredCount": 0, "runningCount": 0,
                 "pendingCount": 0, "taskDefinition": TASK_ARN,
                 **self.service_state}
@@ -58,7 +60,7 @@ class FakeECS:
         if self.cluster_status is None:
             return {"clusters": [], "failures": [{"arn": clusters[0],
                                                   "reason": "MISSING"}]}
-        return {"clusters": [{"clusterName": harness.CLUSTER_NAME,
+        return {"clusters": [{"clusterName": NAMES['cluster'],
                               "clusterArn": CLUSTER_ARN,
                               "status": self.cluster_status}], "failures": []}
 
@@ -77,7 +79,7 @@ class FakeECS:
 
     def register_task_definition(self, **kwargs):
         self.calls.append(("register_task_definition", kwargs))
-        assert kwargs["family"] == harness.TASK_FAMILY
+        assert kwargs["family"] == NAMES['task_family']
         assert kwargs["taskRoleArn"] == ROLE_ARN
         assert "executionRoleArn" not in kwargs
         self.task_revisions.append((TASK_ARN, "ACTIVE"))
@@ -162,7 +164,7 @@ def run(iam=None, ecs=None, scan_fn=None):
     return harness.run_ecs_service_lab(
         iam or FakeIAM(), ecs or FakeECS(),
         scan_fn=scan_fn or snapshot_with_binding,
-        project_id=ACCOUNT, sleep_fn=lambda _: None)
+        project_id=ACCOUNT, sleep_fn=lambda _: None, run_id=RUN_ID)
 
 
 def test_happy_path_verified_and_cleaned_up():
@@ -189,11 +191,15 @@ def test_happy_path_verified_and_cleaned_up():
     assert ecs.cluster_status == "INACTIVE" and ecs.task_revisions == []
 
 
-def test_inactive_leftover_cluster_is_reactivated_not_refused():
+def test_pre_existing_inactive_unique_cluster_refuses():
+    # Unique name should never pre-exist; even INACTIVE = collision.
     ecs = FakeECS(cluster_status="INACTIVE")
     report = run(ecs=ecs)
-    assert report["status"] == "verified"
-    assert ecs.cluster_status == "INACTIVE"
+    assert report["status"] == "incomplete"
+    assert "already exists (INACTIVE)" in report["error"]
+    assert not any(c[0].startswith(("create_", "register_", "delete_"))
+                   for c in ecs.calls)
+    assert ecs.cluster_status == "INACTIVE"  # untouched
 
 
 def test_pre_existing_active_cluster_refuses_and_creates_nothing():
@@ -216,8 +222,8 @@ def test_pre_existing_task_family_refuses_and_creates_nothing():
     assert ecs.task_revisions == [(TASK_ARN, "INACTIVE")]  # untouched
 
 
-def test_leftover_service_in_reactivated_cluster_refuses():
-    ecs = FakeECS(cluster_status="INACTIVE", leftover_service=True)
+def test_leftover_service_under_unique_name_refuses():
+    ecs = FakeECS(leftover_service=True)
     report = run(ecs=ecs)
     assert report["status"] == "incomplete"
     assert "already exists" in report["error"]
@@ -226,7 +232,7 @@ def test_leftover_service_in_reactivated_cluster_refuses():
                    for c in ecs.calls)
     assert ecs.service["status"] == "ACTIVE"  # untouched
     assert report["cleanup_completed"] is True
-    assert ecs.cluster_status == "INACTIVE"  # never reactivated
+    assert ecs.cluster_status is None  # never created
 
 
 def test_untagged_input_role_refuses_before_creating():
@@ -298,7 +304,7 @@ def test_async_service_delete_polled_until_inactive():
     sleeps = []
     report = harness.run_ecs_service_lab(
         FakeIAM(), ecs, scan_fn=snapshot_with_binding, project_id=ACCOUNT,
-        sleep_fn=sleeps.append)
+        sleep_fn=sleeps.append, run_id=RUN_ID)
     assert report["status"] == "verified"
     assert report["cleanup"]["service_absent_verified"] is True
     assert report["cleanup"]["service_final_state"] == "INACTIVE"
@@ -310,7 +316,7 @@ def test_service_delete_poll_timeout_is_honest_failure():
     ecs = FakeECS(delete_lag=10 ** 6)
     report = harness.run_ecs_service_lab(
         FakeIAM(), ecs, scan_fn=snapshot_with_binding, project_id=ACCOUNT,
-        sleep_fn=lambda _: None, cleanup_poll_seconds=10)
+        sleep_fn=lambda _: None, cleanup_poll_seconds=10, run_id=RUN_ID)
     assert report["status"] == "incomplete"
     assert report["cleanup"]["service_absent_verified"] is False
     assert report["cleanup"]["service_final_state"] == "ACTIVE"
@@ -319,22 +325,75 @@ def test_service_delete_poll_timeout_is_honest_failure():
                for e in report["cleanup"]["errors"])
 
 
-def test_inactive_leftover_service_waits_then_refuses_clearly():
-    ecs = FakeECS(cluster_status="INACTIVE", leftover_service=True,
-                  leftover_status="INACTIVE")
-    report = harness.run_ecs_service_lab(
-        FakeIAM(), ecs, scan_fn=snapshot_with_binding, project_id=ACCOUNT,
-        sleep_fn=lambda _: None, cleanup_poll_seconds=10)
+def test_inactive_leftover_service_under_unique_name_refuses():
+    ecs = FakeECS(leftover_service=True, leftover_status="INACTIVE")
+    report = run(ecs=ecs)
     assert report["status"] == "incomplete"
-    assert "still visible as INACTIVE" in report["error"]
+    assert "already exists (INACTIVE)" in report["error"]
     assert not any(c[0] in ("create_cluster", "register_task_definition",
                             "create_service", "delete_service")
                    for c in ecs.calls)
-    assert ecs.cluster_status == "INACTIVE"  # never reactivated
+    assert ecs.cluster_status is None  # never created
 
 
-def test_inactive_leftover_service_disappearing_allows_run():
-    ecs = FakeECS(cluster_status="INACTIVE", leftover_service=True,
-                  leftover_status="INACTIVE", leftover_disappears_after=2)
+def test_unique_names_per_run_and_reported():
+    a = harness.fixture_names("aaaa1111")
+    b = harness.fixture_names("bbbb2222")
+    assert len({a["cluster"], b["cluster"], a["service"], b["service"],
+                a["task_family"], b["task_family"]}) == 6
+    assert a["cluster"].startswith(harness.CLUSTER_PREFIX)
+    assert a["service"].startswith(harness.SERVICE_PREFIX)
+    assert a["task_family"].startswith(harness.TASK_FAMILY_PREFIX)
+    report = run()
+    assert report["run_id"] == RUN_ID
+    assert report["fixtures"]["cluster"] == NAMES["cluster"]
+    assert report["fixtures"]["service"] == NAMES["service"]
+    assert report["fixtures"]["task_family"] == NAMES["task_family"]
+    # Random live run-ids are unique and valid.
+    assert harness.fixture_names()["run_id"] != harness.fixture_names()["run_id"]
+
+
+def test_invalid_run_id_rejected_before_any_aws_call():
+    import pytest
+    ecs = FakeECS()
+    for bad in ("", "SHORT", "has-dash-123", "under_score1", "x" * 17,
+                "../escape1", None.__class__):
+        with pytest.raises(ValueError):
+            harness.run_ecs_service_lab(
+                FakeIAM(), ecs, scan_fn=snapshot_with_binding,
+                project_id=ACCOUNT, sleep_fn=lambda _: None,
+                run_id=bad if isinstance(bad, str) else 12345678)
+    assert ecs.calls == []
+
+
+def test_strict_prefix_validation_rejects_foreign_names():
+    import pytest
+    good = harness.fixture_names(RUN_ID)
+    for key, bad in (("cluster", harness.LEGACY_CLUSTER_NAME),
+                     ("service", "sentinelnhi-lab-service-other999"),
+                     ("task_family", "other-family-testrun1")):
+        names = dict(good, **{key: bad})
+        with pytest.raises(ValueError):
+            harness.validate_fixture_names(names)
+
+
+def test_cleanup_only_touches_own_unique_names():
+    ecs = FakeECS()
     report = run(ecs=ecs)
     assert report["status"] == "verified"
+    touched = set()
+    for call in ecs.calls:
+        for arg in call[1:]:
+            if isinstance(arg, str):
+                touched.add(arg)
+            elif isinstance(arg, tuple):
+                touched.update(x for x in arg if isinstance(x, str))
+            elif isinstance(arg, dict):
+                touched.update(v for v in arg.values()
+                               if isinstance(v, str))
+    legacy = {harness.LEGACY_CLUSTER_NAME, harness.LEGACY_SERVICE_NAME,
+              harness.LEGACY_TASK_FAMILY}
+    assert not (touched & legacy), "legacy lingering names must be ignored"
+    deletes = [c for c in ecs.calls if c[0].startswith("delete_")]
+    assert ("delete_service", NAMES["cluster"], NAMES["service"], True) in deletes
+    assert ("delete_cluster", NAMES["cluster"]) in deletes

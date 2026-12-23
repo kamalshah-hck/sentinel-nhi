@@ -519,8 +519,10 @@ ran): service -> task-definition -> task-role bindings verified.
 That run exited 1 only on cleanup timing -- ECS service deletion is
 asynchronous and the service was still ACTIVE at desiredCount 0 when
 first re-described; the harness now polls up to 120s for
-INACTIVE/not-found and records the final state, with a live rerun
-pending. The remaining binding
+INACTIVE/not-found and records the final state, and uses unique
+per-run fixture names (strict prefix validation, cleanup only its
+own names) so a previous run's lingering INACTIVE record cannot
+block a rerun. Live rerun pending. The remaining binding
 paths (ECS running tasks, EC2 instance-to-profile
 association) and the multi-region
 merge above are
@@ -596,14 +598,15 @@ before anything is collected. The status file records the regions
 and the role ARN with the account masked (`****last4`) — never the
 External ID. A live same-account simulation cycle was run
 2026-12-23 (correct External ID assumed; wrong and missing denied;
-stack deleted and verified absent): the scheduler cycle under the
-assumed role completed partial with 21 identities and 2 discovery
+stack deleted and verified absent): the first scheduler cycle under
+the assumed role completed partial with 21 identities and 2 discovery
 errors, traced to two read actions discovery calls that the
 CustomScoped policy did not grant (`iam:ListInstanceProfiles`,
 `events:ListEventBuses`) -- both added to the CloudFormation and
-Terraform templates (53 read actions, parity-tested), live rerun
-pending. A cycle against a real second client account has not been
-run yet.
+Terraform templates (53 read actions, parity-tested). The rerun
+(Wed 2026-12-23 8:07 PM PKT) completed with 21 identities and
+discovery_errors 0, stack absent verified. A cycle against a real
+second client account has not been run yet.
 
 The runner needs a host that stays up; it is not serverless-deployed by
 itself. Options:

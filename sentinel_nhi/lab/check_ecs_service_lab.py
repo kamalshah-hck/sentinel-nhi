@@ -29,22 +29,27 @@ This complements ``check_binding_fixtures_lab`` (undeployed definition,
 task): the deployed-but-scaled-to-zero service path was previously
 fake-tested only.
 
-Cleanup always runs in reverse creation order (delete service,
-deregister + delete task definition, delete cluster; each
-absent-verified), even when a check fails, and the cleanup outcome is
-part of the report. ECS service deletion is asynchronous: after
-``delete_service`` the service can stay ACTIVE (desiredCount 0) for a
-while, so cleanup polls ``describe_services`` for up to 120s and
-accepts INACTIVE or not-found as absent, recording the final state
-and poll count. A pre-existing INACTIVE service of the fixture name
-(the residue of an earlier cleanup) is likewise polled for up to
-120s before anything is created; if it is still visible the harness
-refuses with that state rather than reactivating the cluster and
-colliding with the name. If the cluster (non-INACTIVE), a service of the
-fixture name, or any revision of the task family already exists the
-harness refuses before creating the service and touches nothing it did
-not create. The existing lab role is an input only: tag-checked, never
-modified. The AWS account ID is masked everywhere in the report.
+Fixture names are unique per run: cluster, service, and task family
+carry the same random run-id suffix under strict fixed prefixes
+(``SentinelNHI-Lab-Svc-Cluster-<run>``,
+``sentinelnhi-lab-service-<run>``,
+``sentinelnhi-lab-service-task-<run>``), validated before any AWS
+call. This is deliberate: ECS deletion is asynchronous and a deleted
+service/cluster can linger visible as INACTIVE under its old name, so
+reusing fixed names made reruns collide with that residue. A unique
+name never collides with a previous run's INACTIVE record, and the
+harness only ever describes, creates, or deletes its own run's names.
+If anything already exists under this run's unique names (any status,
+including INACTIVE) the harness refuses before creating and touches
+nothing. Cleanup always runs in reverse creation order (delete
+service, deregister + delete task definition, delete cluster; each
+absent-verified), even when a check fails, and only for fixtures this
+run created under its validated names. Cleanup polls
+``describe_services`` for up to 120s and accepts INACTIVE or
+not-found as absent, recording the final state and poll count. The
+existing lab role is an input only: tag-checked, never modified. The
+AWS account ID is masked everywhere in the report; the run's fixture
+names are reported in full.
 
 Live run (parent/operator, CloudShell):
 ``python -m sentinel_nhi.lab.check_ecs_service_lab --i-understand-live-aws``
@@ -52,6 +57,8 @@ Live run (parent/operator, CloudShell):
 
 from datetime import datetime, timezone
 import json
+import re
+import secrets
 from time import sleep
 
 from sentinel_nhi.discovery import SNAPSHOT, scan
@@ -63,9 +70,51 @@ from sentinel_nhi.lab.check_shared_lambda_role import save_json
 from sentinel_nhi.lab.seed_lab import REGION, project
 from sentinel_nhi.lab.seed_lambda_probe import lab_session
 
-CLUSTER_NAME = "SentinelNHI-Lab-Svc-Cluster"
-TASK_FAMILY = "sentinelnhi-lab-service-task"
-SERVICE_NAME = "sentinelnhi-lab-service"
+CLUSTER_PREFIX = "SentinelNHI-Lab-Svc-Cluster-"
+TASK_FAMILY_PREFIX = "sentinelnhi-lab-service-task-"
+SERVICE_PREFIX = "sentinelnhi-lab-service-"
+# Legacy fixed names (pre-unique-name runs); may linger INACTIVE in ECS.
+# This harness never describes, reuses, or deletes them.
+LEGACY_CLUSTER_NAME = CLUSTER_PREFIX.rstrip("-")
+LEGACY_TASK_FAMILY = TASK_FAMILY_PREFIX.rstrip("-")
+LEGACY_SERVICE_NAME = SERVICE_PREFIX.rstrip("-")
+_RUN_ID_RE = re.compile(r"^[a-z0-9]{8,16}$")
+
+
+def fixture_names(run_id=None):
+    """This run's unique fixture names, strictly prefix-validated.
+
+    ``run_id`` is injectable for tests; live runs get a random suffix
+    so a previous run's lingering INACTIVE service/cluster record can
+    never block or be mistaken for this run's fixtures.
+    """
+    if run_id is None:
+        run_id = secrets.token_hex(5)  # 10 lowercase hex chars
+    if not isinstance(run_id, str) or not _RUN_ID_RE.match(run_id):
+        raise ValueError(
+            f"run_id {run_id!r} invalid: must match {_RUN_ID_RE.pattern}")
+    names = {"run_id": run_id,
+             "cluster": CLUSTER_PREFIX + run_id,
+             "task_family": TASK_FAMILY_PREFIX + run_id,
+             "service": SERVICE_PREFIX + run_id}
+    validate_fixture_names(names)
+    return names
+
+
+def validate_fixture_names(names):
+    """Refuse any name outside this harness's strict own-name shape.
+
+    Cleanup/describe calls are gated on this so the harness can only
+    ever touch fixtures under its own prefixes with one shared run-id.
+    """
+    run_id = names.get("run_id", "")
+    expected = {"cluster": CLUSTER_PREFIX + run_id,
+                "task_family": TASK_FAMILY_PREFIX + run_id,
+                "service": SERVICE_PREFIX + run_id}
+    if not _RUN_ID_RE.match(run_id or "") or any(
+            names.get(key) != value for key, value in expected.items()):
+        raise ValueError(f"fixture names fail strict prefix validation: {names!r}")
+    return names
 LAB_TAG = "ecs-service-v1"
 TAGS = [{"Key": "Project", "Value": "Sentinel-NHI"},
         {"Key": "SentinelNHILab", "Value": LAB_TAG}]
@@ -127,20 +176,22 @@ def verify_bindings(snapshot, expected):
             "errors": services_source.get("errors", [])}}}
 
 
-def _describe_service(ecs, cluster):
-    """The fixture service dict, or None when ECS reports it missing."""
+def _describe_service(ecs, names):
+    """This run's fixture service dict, or None when ECS reports it missing."""
+    validate_fixture_names(names)
     try:
-        result = ecs.describe_services(cluster=cluster, services=[SERVICE_NAME])
+        result = ecs.describe_services(cluster=names["cluster"],
+                                       services=[names["service"]])
     except Exception as exc:
         if "ClusterNotFound" in str(exc):
             return None
         raise
     services = [row for row in result.get("services", [])
-                if row.get("serviceName") == SERVICE_NAME]
+                if row.get("serviceName") == names["service"]]
     return services[0] if services else None
 
 
-def _poll_service_absent(ecs, *, sleep_fn, poll_seconds, interval=5,
+def _poll_service_absent(ecs, names, *, sleep_fn, poll_seconds, interval=5,
                          accept_inactive=True):
     """Poll until the fixture service is INACTIVE/not-found or timeout.
 
@@ -150,7 +201,7 @@ def _poll_service_absent(ecs, *, sleep_fn, poll_seconds, interval=5,
     attempts = max(1, int(poll_seconds // interval) + 1)
     final = None
     for attempt in range(1, attempts + 1):
-        leftover = _describe_service(ecs, CLUSTER_NAME)
+        leftover = _describe_service(ecs, names)
         final = None if leftover is None else leftover.get("status")
         if leftover is None or (accept_inactive and final == "INACTIVE"):
             return True, final, attempt
@@ -159,63 +210,56 @@ def _poll_service_absent(ecs, *, sleep_fn, poll_seconds, interval=5,
     return False, final, attempts
 
 
-def _refuse_pre_existing(ecs, *, sleep_fn=sleep, poll_seconds=120):
-    """Refuse (creating nothing) if any disposable fixture name exists.
+def _refuse_pre_existing(ecs, names):
+    """Refuse (creating nothing) if this run's unique names already exist.
 
-    An INACTIVE cluster is the residue of a previous cleanup
-    (``delete_cluster`` leaves it visible as INACTIVE); creating a
-    cluster of the same name reactivates it, so only a non-INACTIVE
-    cluster is a refusal. A leftover service inside a reactivated
-    cluster is checked separately after creation, before the service
-    is created.
+    Unique per-run names should never pre-exist; any hit -- including
+    an INACTIVE record -- means a collision or a reused run-id, so the
+    harness refuses and touches nothing. Previous runs' lingering
+    INACTIVE fixtures live under different (legacy or other-run)
+    names and are never described here.
     """
-    clusters = ecs.describe_clusters(clusters=[CLUSTER_NAME]).get("clusters", [])
-    if any(cluster.get("status") != "INACTIVE" for cluster in clusters):
-        raise RuntimeError(
-            f"ECS cluster {CLUSTER_NAME} already exists; refusing to touch it.")
+    validate_fixture_names(names)
+    clusters = ecs.describe_clusters(
+        clusters=[names["cluster"]]).get("clusters", [])
     if clusters:
-        leftover = _describe_service(ecs, CLUSTER_NAME)
-        if leftover is not None and leftover.get("status") != "INACTIVE":
-            raise RuntimeError(
-                f"ECS service {SERVICE_NAME} already exists in {CLUSTER_NAME}; "
-                "refusing to touch it.")
-        if leftover is not None:
-            # INACTIVE residue of an earlier cleanup: the name may not
-            # be reusable until ECS drops it. Wait bounded, then refuse
-            # honestly instead of reactivating and colliding.
-            absent, final, _ = _poll_service_absent(
-                ecs, sleep_fn=sleep_fn, poll_seconds=poll_seconds,
-                accept_inactive=False)
-            # INACTIVE counts as absent for cleanup, but a still-visible
-            # INACTIVE record can block same-name creation; only a
-            # not-found result clears the name.
-            if final is not None:
-                raise RuntimeError(
-                    f"ECS service {SERVICE_NAME} still visible as {final} in "
-                    f"{CLUSTER_NAME} after waiting {poll_seconds}s; refusing "
-                    "to reuse the name until ECS drops it. Re-run later.")
+        status = clusters[0].get("status")
+        raise RuntimeError(
+            f"ECS cluster {names['cluster']} already exists ({status}); "
+            "refusing to touch it.")
+    leftover = _describe_service(ecs, names)
+    if leftover is not None:
+        raise RuntimeError(
+            f"ECS service {names['service']} already exists "
+            f"({leftover.get('status')}) in {names['cluster']}; "
+            "refusing to touch it.")
     for status in ("ACTIVE", "INACTIVE"):
         arns = ecs.list_task_definitions(
-            familyPrefix=TASK_FAMILY, status=status).get("taskDefinitionArns", [])
-        if any(f":task-definition/{TASK_FAMILY}:" in arn for arn in arns):
+            familyPrefix=names["task_family"],
+            status=status).get("taskDefinitionArns", [])
+        if any(f":task-definition/{names['task_family']}:" in arn
+               for arn in arns):
             raise RuntimeError(
-                f"Task definition family {TASK_FAMILY} already has {status} "
-                "revisions; refusing to touch them.")
+                f"Task definition family {names['task_family']} already "
+                f"has {status} revisions; refusing to touch them.")
 
 
 def run_ecs_service_lab(iam, ecs, *, scan_fn, project_id, region=REGION,
-                        sleep_fn=sleep, attempts=3, cleanup_poll_seconds=120):
+                        sleep_fn=sleep, attempts=3, cleanup_poll_seconds=120,
+                        run_id=None):
     """Create, verify, and always clean up the ECS service fixtures.
 
     Clients and ``scan_fn`` are injected so unit tests can drive the
     whole lifecycle with fakes; ``main()`` wires the live ones. The
     report never contains the full account ID.
     """
+    names = fixture_names(run_id)  # validated before any AWS call
     report = {"kind": "ecs-service-fixtures",
               "project": mask_account(project_id), "region": region,
-              "status": "started",
-              "fixtures": {"cluster": CLUSTER_NAME, "task_family": TASK_FAMILY,
-                           "service": SERVICE_NAME, "desired_count": 0,
+              "status": "started", "run_id": names["run_id"],
+              "fixtures": {"cluster": names["cluster"],
+                           "task_family": names["task_family"],
+                           "service": names["service"], "desired_count": 0,
                            "launch_type": "EC2", "network_mode": "bridge"},
               "inputs": {"ecs_role": ECS_ROLE_NAME},
               "started_at": datetime.now(timezone.utc).isoformat(),
@@ -227,38 +271,37 @@ def run_ecs_service_lab(iam, ecs, *, scan_fn, project_id, region=REGION,
     created = {"cluster": False, "task_definition": None, "service": False}
     try:
         ecs_role_arn = _lab_role_arn(iam, ECS_ROLE_NAME, project_id)
-        _refuse_pre_existing(ecs, sleep_fn=sleep_fn,
-                             poll_seconds=cleanup_poll_seconds)
+        _refuse_pre_existing(ecs, names)
 
         cluster_arn = ecs.create_cluster(
-            clusterName=CLUSTER_NAME,
-            tags=_ecs_tags(CLUSTER_NAME))["cluster"]["clusterArn"]
+            clusterName=names["cluster"],
+            tags=_ecs_tags(names["cluster"]))["cluster"]["clusterArn"]
         created["cluster"] = True
-        leftover = _describe_service(ecs, CLUSTER_NAME)
-        if leftover is not None and leftover.get("status") != "INACTIVE":
+        leftover = _describe_service(ecs, names)
+        if leftover is not None:
             raise RuntimeError(
-                f"ECS service {SERVICE_NAME} already exists in {CLUSTER_NAME}; "
+                f"ECS service {names['service']} already exists in {names['cluster']}; "
                 "refusing to touch it.")
 
         task_definition_arn = ecs.register_task_definition(
-            family=TASK_FAMILY, taskRoleArn=ecs_role_arn, networkMode="bridge",
-            tags=_ecs_tags(TASK_FAMILY),
+            family=names["task_family"], taskRoleArn=ecs_role_arn, networkMode="bridge",
+            tags=_ecs_tags(names["task_family"]),
             containerDefinitions=[{"name": "probe", "image": ECS_IMAGE,
                                    "essential": True, "cpu": 128, "memory": 128}],
         )["taskDefinition"]["taskDefinitionArn"]
         created["task_definition"] = task_definition_arn
 
         service = ecs.create_service(
-            cluster=CLUSTER_NAME, serviceName=SERVICE_NAME,
+            cluster=names["cluster"], serviceName=names["service"],
             taskDefinition=task_definition_arn, desiredCount=0,
             launchType="EC2", schedulingStrategy="REPLICA",
             enableExecuteCommand=False,
-            tags=_ecs_tags(SERVICE_NAME),
+            tags=_ecs_tags(names["service"]),
             propagateTags="SERVICE")["service"]
         created["service"] = True
         service_arn = service["serviceArn"]
 
-        described = _describe_service(ecs, CLUSTER_NAME) or {}
+        described = _describe_service(ecs, names) or {}
         report["service_state"] = {
             "status": described.get("status"),
             "desired_count": described.get("desiredCount"),
@@ -311,13 +354,15 @@ def run_ecs_service_lab(iam, ecs, *, scan_fn, project_id, region=REGION,
         if created["service"]:
             # force=True only ever applies to this desiredCount=0 fixture;
             # it guarantees cleanup even if a deployment is still settling.
+            validate_fixture_names(names)
             step("service_deleted", lambda: ecs.delete_service(
-                cluster=CLUSTER_NAME, service=SERVICE_NAME, force=True),
+                cluster=names["cluster"], service=names["service"],
+                force=True),
                 "delete_service")
             if cleanup["service_deleted"]:
                 try:
                     absent, final, polls = _poll_service_absent(
-                        ecs, sleep_fn=sleep_fn,
+                        ecs, names, sleep_fn=sleep_fn,
                         poll_seconds=cleanup_poll_seconds)
                 except Exception as exc:
                     cleanup["errors"].append(
@@ -342,7 +387,7 @@ def run_ecs_service_lab(iam, ecs, *, scan_fn, project_id, region=REGION,
                 if cleanup["task_definition_deleted"]:
                     try:
                         remaining = ecs.list_task_definitions(
-                            familyPrefix=TASK_FAMILY,
+                            familyPrefix=names["task_family"],
                             status="INACTIVE").get("taskDefinitionArns", [])
                     except Exception as exc:
                         cleanup["errors"].append(
@@ -350,7 +395,7 @@ def run_ecs_service_lab(iam, ecs, *, scan_fn, project_id, region=REGION,
                             f"{_masked(str(exc), project_id)}")
                     else:
                         cleanup["task_definition_absent_verified"] = not any(
-                            f":task-definition/{TASK_FAMILY}:" in item
+                            f":task-definition/{names['task_family']}:" in item
                             for item in remaining)
                         if not cleanup["task_definition_absent_verified"]:
                             cleanup["errors"].append(
@@ -358,7 +403,7 @@ def run_ecs_service_lab(iam, ecs, *, scan_fn, project_id, region=REGION,
                                 "after cleanup")
         if created["cluster"]:
             def delete_cluster():
-                result = ecs.delete_cluster(cluster=CLUSTER_NAME)
+                result = ecs.delete_cluster(cluster=names["cluster"])
                 status = (result.get("cluster") or {}).get("status")
                 if status not in (None, "INACTIVE"):
                     raise RuntimeError(f"cluster status after delete: {status}")
@@ -366,7 +411,7 @@ def run_ecs_service_lab(iam, ecs, *, scan_fn, project_id, region=REGION,
             if cleanup["cluster_deleted"]:
                 try:
                     clusters = ecs.describe_clusters(
-                        clusters=[CLUSTER_NAME]).get("clusters", [])
+                        clusters=[names["cluster"]]).get("clusters", [])
                 except Exception as exc:
                     cleanup["errors"].append(
                         f"verify_cluster_absent: {_masked(str(exc), project_id)}")
