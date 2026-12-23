@@ -20,7 +20,7 @@ not remediate or change monitored permissions.
 > original ≈71% estimate; twelve requirements remain capped at 0.75
 > because their acceptance gates are unmet, and the anomaly module
 > is experimental); the stable demonstration scope is ≈30% (a
-> selected subset, not the total). Local test suite: 219/219 pytest
+> selected subset, not the total). Local test suite: 227/227 pytest
 > (no AWS calls).
 > M3/M4/M9 are locally verified. On 2026-12-22, M1/M2/M5 were
 > live-verified in our own AWS lab account (ap-southeast-2): discovery
@@ -389,7 +389,7 @@ experimental and gated off by default, so it is not in the main flow.
 | M2 Activity | CloudTrail normalization, attribution, S3 trail + event-history import, per-identity activity-coverage windows | Live-verified in lab account (history import 50/50 accepted; shared-role CloudTrail match 2/2); coverage writer locally tested, live accumulation not yet run |
 | M3 Effective permissions | Local policy evaluation engine (identity + boundary + bucket/resource policy) | Locally verified |
 | M4 Drift & baselines | Approved baselines, semantic drift comparison, review workflow | Locally verified + live drift demo (added `s3:PutObject` detected `access_added`, reverted clean) |
-| M5 Bindings & lifecycle | Workload bindings, binding history, lifecycle classification | Live-verified bindings in lab account (shared role: 3 bindings before, 2 after cleanup); definitive Orphan now gated on persisted complete activity coverage (locally tested; a fresh scan stays provisional until coverage accumulates) |
+| M5 Bindings & lifecycle | Workload bindings, binding history, lifecycle classification | Live-verified bindings in lab account (shared role: 3 bindings before, 2 after cleanup; 2026-12-23 fixtures: ECS task-definition 1, EC2 instance-profile 2, Scheduler schedule 1 DISABLED, cleanup verified absent); definitive Orphan now gated on persisted complete activity coverage (locally tested; a fresh scan stays provisional until coverage accumulates) |
 | M6 Candidate policies | Subtractive least-privilege drafts gated on observation coverage (S3, DynamoDB, SQS, SNS, Lambda invoke, KMS, Secrets Manager read; exact resources only) | Replay live-verified: S3 20/20 pairs + SQS/SNS/Secrets/Lambda/KMS 25/25 pairs across two runs on shadow workloads (KMS key PendingDeletion 7-day after cleanup); drafts still human-reviewed |
 | M7 Risk scoring | Six-factor model, exact bounds, bounds-first band presentation | Implemented; band-stability defect mitigated by presentation, target still missed |
 | M8 Anomaly | Experimental anomaly evaluation, gated off by default | Experimental |
@@ -464,10 +464,20 @@ without aborting the others:
 The snapshot keeps `region` as the primary Region and adds
 `regions`, `regional_coverage` and `pagination_by_region`; each
 regional binding is stamped with its `region`. Single-region
-snapshots keep their previous shape. Honestly: the binding-source
-and multi-region paths above are covered by fake-client tests
-(`tests/test_binding_coverage_multiregion.py`); they have not yet
-been live-verified against AWS.
+snapshots keep their previous shape. Live status, precisely: on
+2026-12-23 a guarded lab fixture run live-verified three binding
+sources in our own lab account (ap-southeast-2) — ECS task-definition
+binding (1 seen), EC2 instance-profile bindings (2 seen) and an
+EventBridge Scheduler schedule binding (1 seen, schedule DISABLED) —
+with harness cleanup complete and fixtures verified absent
+afterwards (exit 0). The remaining binding paths (ECS
+services/running tasks, EC2 instance-to-profile association,
+EventBridge rules/targets) and the multi-region merge above are
+covered by fake-client tests
+(`tests/test_binding_coverage_multiregion.py`) and have not yet
+been live-verified against AWS; multi-region live behaviour is
+partial in our free-plan lab account (us-east-1 regional APIs are
+SCP-denied).
 
 ### Activity coverage and definitive Orphan (FR-15)
 
