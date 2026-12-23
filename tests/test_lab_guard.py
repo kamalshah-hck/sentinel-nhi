@@ -35,7 +35,7 @@ def test_every_lab_entry_point_refuses_by_default(monkeypatch):
     monkeypatch.setattr("sys.argv", ["prog"])
     entry_points = [name for name in lab.LAB_MODULES
                     if name not in ("lambda_probe", "lambda_candidate_replay", "lambda_candidate_families")]
-    assert len(entry_points) == 16
+    assert len(entry_points) == 17
     for name in entry_points:
         module = importlib.import_module(f"sentinel_nhi.lab.{name}")
         with pytest.raises(SystemExit, match="Refusing to run"):

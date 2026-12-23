@@ -31,6 +31,7 @@ LAB_MODULES = {
     "check_candidate_families_lab": (True, "Candidate replay for SQS/SNS/KMS/Secrets/Lambda; creates/deletes."),
     "check_compute_lab": (True, "Temporary ECS/EC2 compute fixtures; creates/deletes resources."),
     "check_legacy_lab": (True, "Temporary IAM user + access key + inline policy T4 fixture; creates/deletes."),
+    "check_binding_fixtures_lab": (True, "Temporary ECS definition/EC2 profile/Scheduler binding fixtures; creates/deletes."),
     "check_schedule_lab": (True, "Temporary disabled EventBridge rule; creates/deletes."),
     "check_shared_lambda_role": (True, "Shared-role Lambda fixtures; creates/invokes/deletes."),
     "verify_lab_events": (False, "Read CloudTrail history for compute-lab evidence."),
