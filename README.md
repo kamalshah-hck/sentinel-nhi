@@ -501,12 +501,17 @@ sources in our own lab account (ap-southeast-2) — ECS task-definition
 binding (1 seen), EC2 instance-profile bindings (2 seen) and an
 EventBridge Scheduler schedule binding (1 seen, schedule DISABLED) —
 with harness cleanup complete and fixtures verified absent
-afterwards (exit 0). A guarded EventBridge rules/targets fixture
-harness (`sentinel_nhi.lab.check_eventbridge_rules_lab`: DISABLED
-rule + target, both role bindings, cleanup-by-design) is shipped
-and fake-tested; its live run is pending. The remaining binding
+afterwards (exit 0). On 2026-12-23 the guarded EventBridge
+rules/targets fixture harness
+(`sentinel_nhi.lab.check_eventbridge_rules_lab`: DISABLED rule +
+target) was also run live in the lab account at `5253442` and
+exited 0 with status verified: both the `Rule.RoleArn`
+(`events:ListRules`) and `Target.RoleArn`
+(`events:ListTargetsByRule`) role bindings were verified on the
+disposable role, and cleanup completed (target removed, rule and
+role deleted and verified absent). The remaining binding
 paths (ECS services/running tasks, EC2 instance-to-profile
-association, EventBridge rules/targets live) and the multi-region
+association) and the multi-region
 merge above are
 covered by fake-client tests
 (`tests/test_binding_coverage_multiregion.py`) and have not yet
