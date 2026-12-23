@@ -32,7 +32,15 @@ fake-tested only.
 Cleanup always runs in reverse creation order (delete service,
 deregister + delete task definition, delete cluster; each
 absent-verified), even when a check fails, and the cleanup outcome is
-part of the report. If the cluster (non-INACTIVE), a service of the
+part of the report. ECS service deletion is asynchronous: after
+``delete_service`` the service can stay ACTIVE (desiredCount 0) for a
+while, so cleanup polls ``describe_services`` for up to 120s and
+accepts INACTIVE or not-found as absent, recording the final state
+and poll count. A pre-existing INACTIVE service of the fixture name
+(the residue of an earlier cleanup) is likewise polled for up to
+120s before anything is created; if it is still visible the harness
+refuses with that state rather than reactivating the cluster and
+colliding with the name. If the cluster (non-INACTIVE), a service of the
 fixture name, or any revision of the task family already exists the
 harness refuses before creating the service and touches nothing it did
 not create. The existing lab role is an input only: tag-checked, never
@@ -132,7 +140,26 @@ def _describe_service(ecs, cluster):
     return services[0] if services else None
 
 
-def _refuse_pre_existing(ecs):
+def _poll_service_absent(ecs, *, sleep_fn, poll_seconds, interval=5,
+                         accept_inactive=True):
+    """Poll until the fixture service is INACTIVE/not-found or timeout.
+
+    Returns (absent, final_status, attempts). ECS deletion is async:
+    a just-deleted service may remain ACTIVE at desiredCount 0.
+    """
+    attempts = max(1, int(poll_seconds // interval) + 1)
+    final = None
+    for attempt in range(1, attempts + 1):
+        leftover = _describe_service(ecs, CLUSTER_NAME)
+        final = None if leftover is None else leftover.get("status")
+        if leftover is None or (accept_inactive and final == "INACTIVE"):
+            return True, final, attempt
+        if attempt < attempts:
+            sleep_fn(interval)
+    return False, final, attempts
+
+
+def _refuse_pre_existing(ecs, *, sleep_fn=sleep, poll_seconds=120):
     """Refuse (creating nothing) if any disposable fixture name exists.
 
     An INACTIVE cluster is the residue of a previous cleanup
@@ -152,6 +179,21 @@ def _refuse_pre_existing(ecs):
             raise RuntimeError(
                 f"ECS service {SERVICE_NAME} already exists in {CLUSTER_NAME}; "
                 "refusing to touch it.")
+        if leftover is not None:
+            # INACTIVE residue of an earlier cleanup: the name may not
+            # be reusable until ECS drops it. Wait bounded, then refuse
+            # honestly instead of reactivating and colliding.
+            absent, final, _ = _poll_service_absent(
+                ecs, sleep_fn=sleep_fn, poll_seconds=poll_seconds,
+                accept_inactive=False)
+            # INACTIVE counts as absent for cleanup, but a still-visible
+            # INACTIVE record can block same-name creation; only a
+            # not-found result clears the name.
+            if final is not None:
+                raise RuntimeError(
+                    f"ECS service {SERVICE_NAME} still visible as {final} in "
+                    f"{CLUSTER_NAME} after waiting {poll_seconds}s; refusing "
+                    "to reuse the name until ECS drops it. Re-run later.")
     for status in ("ACTIVE", "INACTIVE"):
         arns = ecs.list_task_definitions(
             familyPrefix=TASK_FAMILY, status=status).get("taskDefinitionArns", [])
@@ -162,7 +204,7 @@ def _refuse_pre_existing(ecs):
 
 
 def run_ecs_service_lab(iam, ecs, *, scan_fn, project_id, region=REGION,
-                        sleep_fn=sleep, attempts=3):
+                        sleep_fn=sleep, attempts=3, cleanup_poll_seconds=120):
     """Create, verify, and always clean up the ECS service fixtures.
 
     Clients and ``scan_fn`` are injected so unit tests can drive the
@@ -185,7 +227,8 @@ def run_ecs_service_lab(iam, ecs, *, scan_fn, project_id, region=REGION,
     created = {"cluster": False, "task_definition": None, "service": False}
     try:
         ecs_role_arn = _lab_role_arn(iam, ECS_ROLE_NAME, project_id)
-        _refuse_pre_existing(ecs)
+        _refuse_pre_existing(ecs, sleep_fn=sleep_fn,
+                             poll_seconds=cleanup_poll_seconds)
 
         cluster_arn = ecs.create_cluster(
             clusterName=CLUSTER_NAME,
@@ -273,16 +316,20 @@ def run_ecs_service_lab(iam, ecs, *, scan_fn, project_id, region=REGION,
                 "delete_service")
             if cleanup["service_deleted"]:
                 try:
-                    leftover = _describe_service(ecs, CLUSTER_NAME)
+                    absent, final, polls = _poll_service_absent(
+                        ecs, sleep_fn=sleep_fn,
+                        poll_seconds=cleanup_poll_seconds)
                 except Exception as exc:
                     cleanup["errors"].append(
                         f"verify_service_absent: {_masked(str(exc), project_id)}")
                 else:
-                    cleanup["service_absent_verified"] = bool(
-                        leftover is None or leftover.get("status") == "INACTIVE")
-                    if not cleanup["service_absent_verified"]:
+                    cleanup["service_absent_verified"] = absent
+                    cleanup["service_final_state"] = final
+                    cleanup["service_absent_poll_attempts"] = polls
+                    if not absent:
                         cleanup["errors"].append(
-                            "temporary service still visible after cleanup")
+                            f"temporary service still {final} after "
+                            f"{cleanup_poll_seconds}s cleanup poll")
         if created["task_definition"]:
             arn = created["task_definition"]
             step("task_definition_deregistered",

@@ -120,6 +120,7 @@ data "aws_iam_policy_document" "custom_scoped" {
       "iam:ListRolePolicies", "iam:GetRolePolicy", "iam:ListUserPolicies",
       "iam:GetUserPolicy", "iam:ListGroupPolicies", "iam:GetGroupPolicy",
       "iam:ListGroupsForUser", "iam:ListPolicyVersions", "iam:GetPolicyVersion",
+      "iam:ListInstanceProfiles",
       "iam:ListInstanceProfilesForRole", "iam:ListOpenIDConnectProviders",
       "iam:GetOpenIDConnectProvider",
     ]
@@ -134,7 +135,7 @@ data "aws_iam_policy_document" "custom_scoped" {
       "ecs:ListTasks", "ecs:DescribeTasks", "ecs:ListTaskDefinitions",
       "ecs:DescribeTaskDefinition", "ec2:DescribeInstances",
       "ec2:DescribeLaunchTemplates", "ec2:DescribeLaunchTemplateVersions",
-      "autoscaling:DescribeAutoScalingGroups", "events:ListRules",
+      "autoscaling:DescribeAutoScalingGroups", "events:ListEventBuses", "events:ListRules",
       "events:DescribeRule", "events:ListTargetsByRule",
       "events:ListRuleNamesByTarget", "scheduler:ListSchedules",
       "scheduler:GetSchedule",

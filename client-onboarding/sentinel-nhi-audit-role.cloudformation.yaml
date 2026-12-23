@@ -111,6 +111,7 @@ Resources:
                       - iam:ListGroupsForUser
                       - iam:ListPolicyVersions
                       - iam:GetPolicyVersion
+                      - iam:ListInstanceProfiles
                       - iam:ListInstanceProfilesForRole
                       - iam:ListOpenIDConnectProviders
                       - iam:GetOpenIDConnectProvider
@@ -132,6 +133,7 @@ Resources:
                       - ec2:DescribeLaunchTemplates
                       - ec2:DescribeLaunchTemplateVersions
                       - autoscaling:DescribeAutoScalingGroups
+                      - events:ListEventBuses
                       - events:ListRules
                       - events:DescribeRule
                       - events:ListTargetsByRule

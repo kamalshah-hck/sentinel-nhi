@@ -513,8 +513,15 @@ exited 0 with status verified: both the `Rule.RoleArn`
 (`events:ListRules`) and `Target.RoleArn`
 (`events:ListTargetsByRule`) role bindings were verified on the
 disposable role, and cleanup completed (target removed, rule and
-role deleted and verified absent). The remaining binding
-paths (ECS services/running tasks, EC2 instance-to-profile
+role deleted and verified absent). The ECS service path was then run live
+(`sentinel_nhi.lab.check_ecs_service_lab`, desiredCount=0, no task
+ran): service -> task-definition -> task-role bindings verified.
+That run exited 1 only on cleanup timing -- ECS service deletion is
+asynchronous and the service was still ACTIVE at desiredCount 0 when
+first re-described; the harness now polls up to 120s for
+INACTIVE/not-found and records the final state, with a live rerun
+pending. The remaining binding
+paths (ECS running tasks, EC2 instance-to-profile
 association) and the multi-region
 merge above are
 covered by fake-client tests
@@ -587,8 +594,16 @@ temporary credentials in memory only); the STS expected-account gate
 still verifies the assumed credentials are the intended account
 before anything is collected. The status file records the regions
 and the role ARN with the account masked (`****last4`) — never the
-External ID. Fake-tested locally; a live cross-account cycle against
-a real client account has not been run yet.
+External ID. A live same-account simulation cycle was run
+2026-12-23 (correct External ID assumed; wrong and missing denied;
+stack deleted and verified absent): the scheduler cycle under the
+assumed role completed partial with 21 identities and 2 discovery
+errors, traced to two read actions discovery calls that the
+CustomScoped policy did not grant (`iam:ListInstanceProfiles`,
+`events:ListEventBuses`) -- both added to the CloudFormation and
+Terraform templates (53 read actions, parity-tested), live rerun
+pending. A cycle against a real second client account has not been
+run yet.
 
 The runner needs a host that stays up; it is not serverless-deployed by
 itself. Options:

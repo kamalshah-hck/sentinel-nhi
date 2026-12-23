@@ -1,6 +1,7 @@
 """Cross-account harness: fake-client lifecycle, no AWS, no secret leaks."""
 
 import json
+import re
 import os
 import shutil
 import stat
@@ -294,3 +295,21 @@ def test_real_template_resolves_and_has_role_name_parameter():
 def test_template_env_override_missing_file_fails_closed(tmp_path):
     with pytest.raises(FileNotFoundError):
         harness.template_path(environ={harness.TEMPLATE_ENV: str(tmp_path / "nope.yaml")})
+
+
+def test_custom_scoped_policy_covers_discovery_reads_cfn_tf_parity():
+    # Live Wed 2026-12-23 cross-account cycle: partial, 2 discovery
+    # errors -- discovery calls iam:ListInstanceProfiles (global profile
+    # listing) and events:ListEventBuses, neither was granted.
+    cfn = harness.template_path(environ={}).read_text(encoding="utf-8")
+    tf_path = harness.template_path(environ={}).with_name(
+        "sentinel-nhi-audit-role.tf")
+    tf = tf_path.read_text(encoding="utf-8")
+    cfn_actions = set(re.findall(r"-\s+([a-z]+:[A-Za-z]+)\n", cfn))
+    tf_actions = set(re.findall(r'"([a-z]+:[A-Za-z]+)"', tf)) - {
+        "sts:AssumeRole", "sts:ExternalId"}
+    assert cfn_actions == tf_actions
+    assert {"iam:ListInstanceProfiles", "events:ListEventBuses"} <= cfn_actions
+    # Read-only: every granted action is a read verb.
+    assert all(re.match(r"[a-z]+:(List|Get|Describe|Lookup)", a)
+               for a in cfn_actions)

@@ -32,14 +32,19 @@ class FakeIAM:
 class FakeECS:
     def __init__(self, *, cluster_status=None, task_revisions=(),
                  leftover_service=False, service_state=None,
-                 fail_create_service=False):
+                 fail_create_service=False, delete_lag=0,
+                 leftover_status="ACTIVE", leftover_disappears_after=None):
         self.calls = []
         self.cluster_status = cluster_status  # None = absent
         self.task_revisions = list(task_revisions)  # (arn, status)
         self.service_state = service_state or {}
         self.service = None
         if leftover_service:
-            self.service = self._service("ACTIVE")
+            self.service = self._service(leftover_status)
+        self.delete_lag = delete_lag  # describes staying ACTIVE post-delete
+        self.leftover_disappears_after = leftover_disappears_after
+        self._describes_since_delete = 0
+        self._leftover_describes = 0
         self.fail_create_service = fail_create_service
 
     def _service(self, status):
@@ -87,10 +92,20 @@ class FakeECS:
         if self.fail_create_service:
             raise RuntimeError("create_service boom")
         self.service = self._service("ACTIVE")
+        self.leftover_disappears_after = None
         return {"service": dict(self.service)}
 
     def describe_services(self, cluster, services):
         self.calls.append(("describe_services", cluster, tuple(services)))
+        if self.service is not None and self._describes_since_delete:
+            self._describes_since_delete += 1
+            if self._describes_since_delete > self.delete_lag:
+                self.service = self._service("INACTIVE")
+        elif (self.service is not None
+              and self.leftover_disappears_after is not None):
+            self._leftover_describes += 1
+            if self._leftover_describes > self.leftover_disappears_after:
+                self.service = None
         if self.service is None:
             return {"services": [], "failures": [{"arn": services[0],
                                                   "reason": "MISSING"}]}
@@ -98,7 +113,10 @@ class FakeECS:
 
     def delete_service(self, cluster, service, force):
         self.calls.append(("delete_service", cluster, service, force))
-        self.service = self._service("INACTIVE")
+        if self.delete_lag:
+            self._describes_since_delete = 1  # stays ACTIVE, async delete
+        else:
+            self.service = self._service("INACTIVE")
         return {"service": dict(self.service)}
 
     def deregister_task_definition(self, taskDefinition):
@@ -271,3 +289,52 @@ def test_verify_rejects_undeployed_or_running_variants():
     verdict = harness.verify_bindings(snapshot, expected)["ecs_service_task_role"]
     assert verdict["verified"] is False
     assert verdict["running_tasks_seen"] == 1
+
+
+def test_async_service_delete_polled_until_inactive():
+    # Live Wed 2026-12-23: bindings verified but exit 1 -- service still
+    # ACTIVE desiredCount 0 immediately after delete_service.
+    ecs = FakeECS(delete_lag=3)
+    sleeps = []
+    report = harness.run_ecs_service_lab(
+        FakeIAM(), ecs, scan_fn=snapshot_with_binding, project_id=ACCOUNT,
+        sleep_fn=sleeps.append)
+    assert report["status"] == "verified"
+    assert report["cleanup"]["service_absent_verified"] is True
+    assert report["cleanup"]["service_final_state"] == "INACTIVE"
+    assert report["cleanup"]["service_absent_poll_attempts"] == 3
+    assert sleeps == [5, 5]
+
+
+def test_service_delete_poll_timeout_is_honest_failure():
+    ecs = FakeECS(delete_lag=10 ** 6)
+    report = harness.run_ecs_service_lab(
+        FakeIAM(), ecs, scan_fn=snapshot_with_binding, project_id=ACCOUNT,
+        sleep_fn=lambda _: None, cleanup_poll_seconds=10)
+    assert report["status"] == "incomplete"
+    assert report["cleanup"]["service_absent_verified"] is False
+    assert report["cleanup"]["service_final_state"] == "ACTIVE"
+    assert report["cleanup"]["service_absent_poll_attempts"] == 3
+    assert any("still ACTIVE after 10s" in e
+               for e in report["cleanup"]["errors"])
+
+
+def test_inactive_leftover_service_waits_then_refuses_clearly():
+    ecs = FakeECS(cluster_status="INACTIVE", leftover_service=True,
+                  leftover_status="INACTIVE")
+    report = harness.run_ecs_service_lab(
+        FakeIAM(), ecs, scan_fn=snapshot_with_binding, project_id=ACCOUNT,
+        sleep_fn=lambda _: None, cleanup_poll_seconds=10)
+    assert report["status"] == "incomplete"
+    assert "still visible as INACTIVE" in report["error"]
+    assert not any(c[0] in ("create_cluster", "register_task_definition",
+                            "create_service", "delete_service")
+                   for c in ecs.calls)
+    assert ecs.cluster_status == "INACTIVE"  # never reactivated
+
+
+def test_inactive_leftover_service_disappearing_allows_run():
+    ecs = FakeECS(cluster_status="INACTIVE", leftover_service=True,
+                  leftover_status="INACTIVE", leftover_disappears_after=2)
+    report = run(ecs=ecs)
+    assert report["status"] == "verified"
