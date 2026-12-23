@@ -18,8 +18,10 @@
 # scheduler's single-instance flock makes a second scheduler safe
 # (it exits 3), but run only one.
 #
-# Honest status: not built in CI or on the development VM (no Docker
-# there). Build + smoke-test on the deployment host — see README.
+# Honest status: the image was built and /health-smoke-tested
+# 2026-12-23 via buildah on the development VM (no Docker there);
+# this compose file itself has not been run under Docker/compose.
+# Build + smoke-test on the deployment host — see README.
 
 x-sentinel: &sentinel
   build:

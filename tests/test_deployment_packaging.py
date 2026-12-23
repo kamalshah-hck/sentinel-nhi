@@ -1,8 +1,9 @@
 """Deployment packaging: Dockerfile/compose static checks + /health.
 
-These tests parse the packaging files; they do not build the image
-(Docker is not available in the development VM — the image must be
-built and smoke-tested on the deployment host, per the README).
+These tests parse the packaging files; they do not build the image.
+The image was built and /health-smoke-tested 2026-12-23 via buildah
+on the development VM (Docker is not installed there); Docker/compose
+on a deployment host remain untested — see the README.
 """
 
 from pathlib import Path
@@ -20,7 +21,9 @@ COMPOSE = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8
 def test_dockerfile_non_root_healthcheck_and_port():
     assert "FROM python:3.12-slim" in DOCKERFILE
     assert "pip install --no-cache-dir -r requirements.txt" in DOCKERFILE
-    assert "COPY sentinel_nhi ./sentinel_nhi" in DOCKERFILE
+    # --chown: COPY preserves source modes; a 660 checkout must
+    # not leave /app unreadable to the non-root runtime user.
+    assert "COPY --chown=sentinel:sentinel sentinel_nhi ./sentinel_nhi" in DOCKERFILE
     # Non-root runtime user, created before USER switches to it.
     assert "useradd" in DOCKERFILE and "10001" in DOCKERFILE
     assert "\nUSER sentinel\n" in DOCKERFILE

@@ -2,9 +2,13 @@
 # (compose overrides the command). Python 3.12 matches requirements.txt,
 # whose pins were verified locally on 3.12.
 #
-# Honest status: this image has NOT been built in CI or on the
-# development VM (Docker is not installed there). Build and smoke-test
-# it on the deployment host first — see README "Deployment (Docker)".
+# Honest status: built and /health-smoke-tested 2026-12-23 on the
+# development VM via buildah (chroot isolation, vfs storage; Docker is
+# not installed there and podman overlay/crun are blocked in that VM).
+# That verify build added the VM egress-proxy CA so pip could verify
+# PyPI through the proxy — the only deviation from this file. Docker /
+# compose on a real deployment host are still untested: build and
+# smoke-test there first — see README "Deployment (Docker)".
 FROM python:3.12-slim-bookworm
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -20,16 +24,22 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Application package only: tests/, docs/ and client-onboarding/ are
-# excluded via .dockerignore and are not copied into the image.
-COPY sentinel_nhi ./sentinel_nhi
-
-# Non-root runtime user. /data is the named-volume mount point; creating
-# it owned by the runtime user makes a fresh named volume writable.
+# Non-root runtime user, created before the COPY below so the package
+# can be chowned to it. COPY preserves source permissions, and a
+# checkout with restrictive modes (e.g. 660) would otherwise leave
+# /app unreadable to the runtime user (verified 2026-12-23: the
+# container failed with PermissionError on sentinel_nhi/__init__.py).
+# /data is the named-volume mount point; creating it owned by the
+# runtime user makes a fresh named volume writable.
 RUN groupadd --system --gid 10001 sentinel \
     && useradd --system --uid 10001 --gid sentinel --no-create-home sentinel \
     && mkdir -p /data \
     && chown sentinel:sentinel /data
+
+# Application package only: tests/, docs/ and client-onboarding/ are
+# excluded via .dockerignore and are not copied into the image.
+COPY --chown=sentinel:sentinel sentinel_nhi ./sentinel_nhi
+
 USER sentinel
 
 EXPOSE 8791
