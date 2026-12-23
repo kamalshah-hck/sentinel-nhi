@@ -414,7 +414,7 @@ experimental and gated off by default, so it is not in the main flow.
 | M3 Effective permissions | Local policy evaluation engine (identity + boundary + bucket/resource policy) | Locally verified |
 | M4 Drift & baselines | Approved baselines, semantic drift comparison, review workflow | Locally verified + live drift demo (added `s3:PutObject` detected `access_added`, reverted clean) |
 | M5 Bindings & lifecycle | Workload bindings, binding history, lifecycle classification | Live-verified bindings in lab account (shared role: 3 bindings before, 2 after cleanup; 2026-12-23 fixtures, all cleanup absent-verified: ECS task-definition 1, EC2 instance-profile 2, Scheduler schedule 1 DISABLED, EventBridge rule+target role bindings, ECS service→task-definition→task-role (desiredCount=0), ECS running-task 5 bindings, EC2 instance-to-profile association); definitive Orphan now gated on persisted complete activity coverage (locally tested; a fresh scan stays provisional until coverage accumulates) |
-| M6 Candidate policies | Subtractive least-privilege drafts gated on observation coverage (S3, DynamoDB, SQS, SNS, Lambda invoke, KMS, Secrets Manager read; exact resources only) | Replay live-verified: S3 20/20 pairs + SQS/SNS/Secrets/Lambda/KMS 25/25 pairs across two runs on shadow workloads (KMS key PendingDeletion 7-day after cleanup); drafts still human-reviewed |
+| M6 Candidate policies | Subtractive least-privilege drafts gated on observation coverage (S3, DynamoDB, SQS, SNS, Lambda invoke, KMS, Secrets Manager read; exact resources only) | Replay live-verified: S3 20/20 pairs + SQS/SNS/Secrets/Lambda/KMS 25/25 pairs across two runs on shadow workloads (KMS key PendingDeletion 7-day after cleanup), plus DynamoDB+S3 tagging families 10/10 live on 2026-12-23 at `05ceeef` with cleanup complete; drafts still human-reviewed |
 | M7 Risk scoring | Six-factor model, exact bounds, bounds-first band presentation | Implemented (br-09-v3); FR-20 target met on original cohort (0% worst), 12.5% worst on wider 64-profile cohort, bounds-first presentation retained |
 | M8 Anomaly | Experimental anomaly evaluation, gated off by default | Experimental |
 | M9 Review & reports | Findings, suppression, webhook alerts, CSV/PDF reports, audit report bundle export (PDF+CSV+hash manifest) | Locally verified (webhook delivery queue fake-transport tested; live receiver delivery unverified) |
@@ -540,13 +540,16 @@ harness now polls shutting-down through to terminated for a
 bounded 300s and records `instance_final_state` + poll attempts;
 the rerun at `5d727e1` on 2026-12-23 exited 0 with status
 verified: binding verified, cleanup complete, instance
-terminated and absent-verified. The remaining multi-region
-merge is
-covered by fake-client tests
-(`tests/test_binding_coverage_multiregion.py`) and have not yet
-been live-verified against AWS; multi-region live behaviour is
-partial in our free-plan lab account (us-east-1 regional APIs are
-SCP-denied).
+terminated and absent-verified. The multi-region merge harness
+(`sentinel_nhi.lab.check_multiregion_lab`) was then run live on
+2026-12-23 at `05ceeef` and exited 0 with status verified: the
+primary Region (ap-southeast-2) scan was complete with 20
+identities and 0 duplicates after the merge, while us-east-1 was
+reported partial with 13 errors -- its regional APIs are
+SCP-denied in our free-plan lab account, and that partial state
+is recorded honestly in the regional coverage rather than hidden.
+A full two-Region complete merge therefore still needs an
+account/plan where both Regions are allowed.
 
 ### Activity coverage and definitive Orphan (FR-15)
 
