@@ -1,0 +1,273 @@
+"""ECS service harness: fake-client lifecycle, no AWS."""
+
+import json
+
+from sentinel_nhi.lab import check_ecs_service_lab as harness
+
+ACCOUNT = "111111111111"
+REGION = "ap-southeast-2"
+ROLE_ARN = f"arn:aws:iam::{ACCOUNT}:role/sentinel-nhi-lab/{harness.ECS_ROLE_NAME}"
+CLUSTER_ARN = f"arn:aws:ecs:{REGION}:{ACCOUNT}:cluster/{harness.CLUSTER_NAME}"
+TASK_ARN = (f"arn:aws:ecs:{REGION}:{ACCOUNT}:task-definition/"
+            f"{harness.TASK_FAMILY}:1")
+SERVICE_ARN = (f"arn:aws:ecs:{REGION}:{ACCOUNT}:service/"
+               f"{harness.CLUSTER_NAME}/{harness.SERVICE_NAME}")
+
+
+class FakeIAM:
+    """Only the tag-checked input role; the harness must never modify it."""
+
+    def __init__(self, *, tags=None):
+        self.calls = []
+        self.tags = tags if tags is not None else [
+            {"Key": "Project", "Value": "Sentinel-NHI"},
+            {"Key": "SentinelNHILab", "Value": "discovery-v1"}]
+
+    def get_role(self, RoleName):
+        self.calls.append(("get_role", RoleName))
+        assert RoleName == harness.ECS_ROLE_NAME
+        return {"Role": {"RoleName": RoleName, "Arn": ROLE_ARN, "Tags": self.tags}}
+
+
+class FakeECS:
+    def __init__(self, *, cluster_status=None, task_revisions=(),
+                 leftover_service=False, service_state=None,
+                 fail_create_service=False):
+        self.calls = []
+        self.cluster_status = cluster_status  # None = absent
+        self.task_revisions = list(task_revisions)  # (arn, status)
+        self.service_state = service_state or {}
+        self.service = None
+        if leftover_service:
+            self.service = self._service("ACTIVE")
+        self.fail_create_service = fail_create_service
+
+    def _service(self, status):
+        return {"serviceName": harness.SERVICE_NAME, "serviceArn": SERVICE_ARN,
+                "status": status, "desiredCount": 0, "runningCount": 0,
+                "pendingCount": 0, "taskDefinition": TASK_ARN,
+                **self.service_state}
+
+    def describe_clusters(self, clusters):
+        self.calls.append(("describe_clusters", tuple(clusters)))
+        if self.cluster_status is None:
+            return {"clusters": [], "failures": [{"arn": clusters[0],
+                                                  "reason": "MISSING"}]}
+        return {"clusters": [{"clusterName": harness.CLUSTER_NAME,
+                              "clusterArn": CLUSTER_ARN,
+                              "status": self.cluster_status}], "failures": []}
+
+    def list_task_definitions(self, familyPrefix, status):
+        self.calls.append(("list_task_definitions", familyPrefix, status))
+        return {"taskDefinitionArns": [arn for arn, state in self.task_revisions
+                                       if state == status]}
+
+    def create_cluster(self, clusterName, tags):
+        self.calls.append(("create_cluster", clusterName, tags))
+        assert {tag["key"]: tag["value"] for tag in tags}[
+            "SentinelNHILab"] == harness.LAB_TAG
+        self.cluster_status = "ACTIVE"
+        return {"cluster": {"clusterName": clusterName,
+                            "clusterArn": CLUSTER_ARN, "status": "ACTIVE"}}
+
+    def register_task_definition(self, **kwargs):
+        self.calls.append(("register_task_definition", kwargs))
+        assert kwargs["family"] == harness.TASK_FAMILY
+        assert kwargs["taskRoleArn"] == ROLE_ARN
+        assert "executionRoleArn" not in kwargs
+        self.task_revisions.append((TASK_ARN, "ACTIVE"))
+        return {"taskDefinition": {"taskDefinitionArn": TASK_ARN,
+                                   "status": "ACTIVE"}}
+
+    def create_service(self, **kwargs):
+        self.calls.append(("create_service", kwargs))
+        assert kwargs["desiredCount"] == 0, "a task must never be desired"
+        assert kwargs["taskDefinition"] == TASK_ARN
+        assert "roleArn" not in kwargs
+        if self.fail_create_service:
+            raise RuntimeError("create_service boom")
+        self.service = self._service("ACTIVE")
+        return {"service": dict(self.service)}
+
+    def describe_services(self, cluster, services):
+        self.calls.append(("describe_services", cluster, tuple(services)))
+        if self.service is None:
+            return {"services": [], "failures": [{"arn": services[0],
+                                                  "reason": "MISSING"}]}
+        return {"services": [dict(self.service)], "failures": []}
+
+    def delete_service(self, cluster, service, force):
+        self.calls.append(("delete_service", cluster, service, force))
+        self.service = self._service("INACTIVE")
+        return {"service": dict(self.service)}
+
+    def deregister_task_definition(self, taskDefinition):
+        self.calls.append(("deregister_task_definition", taskDefinition))
+        self.task_revisions = [(arn, "INACTIVE" if arn == taskDefinition else state)
+                               for arn, state in self.task_revisions]
+        return {"taskDefinition": {"taskDefinitionArn": taskDefinition,
+                                   "status": "INACTIVE"}}
+
+    def delete_task_definitions(self, taskDefinitions):
+        self.calls.append(("delete_task_definitions", tuple(taskDefinitions)))
+        self.task_revisions = [(arn, state) for arn, state in self.task_revisions
+                               if arn not in taskDefinitions]
+        return {"taskDefinitions": [], "failures": []}
+
+    def delete_cluster(self, cluster):
+        self.calls.append(("delete_cluster", cluster))
+        assert self.service is None or self.service["status"] == "INACTIVE", \
+            "cluster deleted before service"
+        self.cluster_status = "INACTIVE"
+        return {"cluster": {"clusterName": cluster, "clusterArn": CLUSTER_ARN,
+                            "status": "INACTIVE"}}
+
+
+def snapshot_with_binding():
+    return {
+        "identities": [{"arn": ROLE_ARN,
+                        "ecs_definitions": [{
+                            "arn": TASK_ARN, "role_field": "taskRoleArn",
+                            "state": "ACTIVE", "service_arns": [SERVICE_ARN],
+                            "live": True,
+                            "source": "ecs:DescribeTaskDefinition"}],
+                        "ecs_workloads": []}],
+        "ecs_binding_coverage": {
+            "status": "collected", "bindings_seen": 1, "errors": [],
+            "clusters": [CLUSTER_ARN],
+            "sources": {"services": {"status": "collected", "items_seen": 1,
+                                     "errors": []}}},
+    }
+
+
+def run(iam=None, ecs=None, scan_fn=None):
+    return harness.run_ecs_service_lab(
+        iam or FakeIAM(), ecs or FakeECS(),
+        scan_fn=scan_fn or snapshot_with_binding,
+        project_id=ACCOUNT, sleep_fn=lambda _: None)
+
+
+def test_happy_path_verified_and_cleaned_up():
+    iam, ecs = FakeIAM(), FakeECS()
+    report = run(iam, ecs)
+    assert report["status"] == "verified"
+    assert report["cleanup_completed"] is True
+    assert report["cleanup"]["service_absent_verified"] is True
+    assert report["cleanup"]["task_definition_absent_verified"] is True
+    assert report["cleanup"]["cluster_absent_verified"] is True
+    assert report["service_state"] == {
+        "status": "ACTIVE", "desired_count": 0, "running_count": 0,
+        "pending_count": 0, "task_definition_matches": True}
+    assert all(v["verified"] for v in report["bindings"].values())
+    assert ACCOUNT not in json.dumps(report)
+    # Input role only read, never modified.
+    assert [c[0] for c in iam.calls] == ["get_role"]
+    # Cleanup order: service, task definition, cluster.
+    order = [c[0] for c in ecs.calls]
+    assert (order.index("delete_service")
+            < order.index("deregister_task_definition")
+            < order.index("delete_task_definitions")
+            < order.index("delete_cluster"))
+    assert ecs.cluster_status == "INACTIVE" and ecs.task_revisions == []
+
+
+def test_inactive_leftover_cluster_is_reactivated_not_refused():
+    ecs = FakeECS(cluster_status="INACTIVE")
+    report = run(ecs=ecs)
+    assert report["status"] == "verified"
+    assert ecs.cluster_status == "INACTIVE"
+
+
+def test_pre_existing_active_cluster_refuses_and_creates_nothing():
+    ecs = FakeECS(cluster_status="ACTIVE")
+    report = run(ecs=ecs)
+    assert report["status"] == "incomplete"
+    assert "already exists" in report["error"]
+    assert not any(c[0].startswith(("create_", "register_", "delete_",
+                                    "deregister_")) for c in ecs.calls)
+    assert ecs.cluster_status == "ACTIVE"  # untouched
+
+
+def test_pre_existing_task_family_refuses_and_creates_nothing():
+    ecs = FakeECS(task_revisions=[(TASK_ARN, "INACTIVE")])
+    report = run(ecs=ecs)
+    assert report["status"] == "incomplete"
+    assert "already has INACTIVE revisions" in report["error"]
+    assert not any(c[0] in ("create_cluster", "create_service")
+                   for c in ecs.calls)
+    assert ecs.task_revisions == [(TASK_ARN, "INACTIVE")]  # untouched
+
+
+def test_leftover_service_in_reactivated_cluster_refuses():
+    ecs = FakeECS(cluster_status="INACTIVE", leftover_service=True)
+    report = run(ecs=ecs)
+    assert report["status"] == "incomplete"
+    assert "already exists" in report["error"]
+    assert not any(c[0] in ("create_cluster", "register_task_definition",
+                            "create_service", "delete_service")
+                   for c in ecs.calls)
+    assert ecs.service["status"] == "ACTIVE"  # untouched
+    assert report["cleanup_completed"] is True
+    assert ecs.cluster_status == "INACTIVE"  # never reactivated
+
+
+def test_untagged_input_role_refuses_before_creating():
+    ecs = FakeECS()
+    report = run(iam=FakeIAM(tags=[]), ecs=ecs)
+    assert report["status"] == "incomplete"
+    assert "not found" in report["error"]
+    assert ecs.calls == []
+
+
+def test_create_service_failure_still_cleans_up():
+    ecs = FakeECS(fail_create_service=True)
+    report = run(ecs=ecs)
+    assert report["status"] == "incomplete"
+    assert report["cleanup_completed"] is True
+    assert ecs.task_revisions == [] and ecs.cluster_status == "INACTIVE"
+
+
+def test_running_task_state_is_rejected_but_cleaned_up():
+    ecs = FakeECS(service_state={"runningCount": 1})
+    report = run(ecs=ecs)
+    assert report["status"] == "incomplete"
+    assert "desiredCount 0" in report["error"]
+    assert report["cleanup_completed"] is True
+    assert ecs.service["status"] == "INACTIVE"
+
+
+def test_missing_binding_fails_but_cleans_up():
+    ecs = FakeECS()
+    empty = {"identities": [{"arn": ROLE_ARN, "ecs_definitions": [],
+                             "ecs_workloads": []}],
+             "ecs_binding_coverage": {"status": "collected", "bindings_seen": 0,
+                                      "errors": [], "clusters": [CLUSTER_ARN],
+                                      "sources": {"services": {
+                                          "status": "collected",
+                                          "items_seen": 1, "errors": []}}}}
+    report = run(ecs=ecs, scan_fn=lambda: empty)
+    assert report["status"] == "incomplete"
+    assert "ecs_service_task_role" in report["error"]
+    assert report["cleanup_completed"] is True
+    assert ecs.cluster_status == "INACTIVE"
+
+
+def test_verify_rejects_undeployed_or_running_variants():
+    expected = {"ecs_role_arn": ROLE_ARN, "cluster_arn": CLUSTER_ARN,
+                "task_definition_arn": TASK_ARN, "service_arn": SERVICE_ARN}
+    snapshot = snapshot_with_binding()
+    entry = snapshot["identities"][0]["ecs_definitions"][0]
+    entry["service_arns"] = []
+    entry["live"] = False
+    verdict = harness.verify_bindings(snapshot, expected)["ecs_service_task_role"]
+    assert verdict["verified"] is False
+    assert any("service_arns" in problem for problem in verdict["problems"])
+
+    snapshot = snapshot_with_binding()
+    snapshot["identities"][0]["ecs_workloads"] = [{
+        "arn": f"arn:aws:ecs:{REGION}:{ACCOUNT}:task/x/abc",
+        "cluster_arn": CLUSTER_ARN, "role_field": "taskRoleArn",
+        "state": "RUNNING", "source": "ecs:DescribeTasks"}]
+    verdict = harness.verify_bindings(snapshot, expected)["ecs_service_task_role"]
+    assert verdict["verified"] is False
+    assert verdict["running_tasks_seen"] == 1

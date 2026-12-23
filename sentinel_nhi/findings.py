@@ -2,9 +2,10 @@
 
 import argparse
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
+import re
 import time
 
 from sentinel_nhi import access, auto_baseline, baseline, reevaluation, webhooks
@@ -30,7 +31,35 @@ SCHEMA = (
         finding TEXT PRIMARY KEY REFERENCES findings(id), destination TEXT NOT NULL, state TEXT NOT NULL,
         attempts INTEGER NOT NULL, due INTEGER NOT NULL, result TEXT
     )""",
+    # Triage workflow (sprint 6): additive tables, created on first use
+    # by transaction() like every other store table, so databases from
+    # earlier versions migrate in place with no data rewrite. A finding
+    # with no triage row is untriaged: status "open" while the finding
+    # itself is Open, SLA due date derived from severity (below).
+    """CREATE TABLE IF NOT EXISTS finding_triage (
+        finding TEXT PRIMARY KEY REFERENCES findings(id), status TEXT NOT NULL,
+        owner TEXT, due_date TEXT, sla_days INTEGER, note TEXT,
+        updated_by TEXT NOT NULL, updated_at TEXT NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS triage_events (
+        id INTEGER PRIMARY KEY, finding TEXT NOT NULL REFERENCES findings(id),
+        status TEXT NOT NULL, owner TEXT, due_date TEXT, sla_days INTEGER,
+        note TEXT, actor TEXT NOT NULL, changed_at TEXT NOT NULL
+    )""",
+    "CREATE INDEX IF NOT EXISTS triage_events_by_finding ON triage_events (finding,changed_at)",
 )
+# Human triage status, distinct from the finding lifecycle state
+# (Open/Approved/Resolved/Superseded/Suppressed) which the scanner owns:
+# triage records what people are doing about a finding, never whether
+# the underlying condition still exists.
+TRIAGE_STATUSES = ("open", "acknowledged", "in-progress", "resolved", "accepted-risk")
+TRIAGE_ACTIVE = ("open", "acknowledged", "in-progress")
+# Default SLA window from first_seen, by severity; an explicit due_date
+# or sla_days override on the triage row wins over the default.
+SLA_DAYS_BY_SEVERITY = {"Critical": 7, "High": 14, "Medium": 30, "Low": 90,
+                        "Uncertain": 30, "Experimental": 30}
+SLA_DEFAULT_DAYS = 30
+_OWNER = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._'@-]{0,79}")
 FINDING_TYPES = ("Grant drift", "External trust", "Orphan", "Dormant", "Unbound-active",
                  "Usage gap", "Unrotated key", "Experimental anomaly", "Risk assessment")
 FINDING_TYPE_SQL = """COALESCE(json_extract(f.evidence,'$.finding_type'),
@@ -230,29 +259,184 @@ def scope_matches(db, project_id, region):
     return (saved["project_id"], saved["region"]) == (project_id, region)
 
 
-def list_findings(path, project_id, region, *, kind=None, state=None, finding_type=None, experimental=False, limit=250):
+def _sla_days(severity, override):
+    return override if override else SLA_DAYS_BY_SEVERITY.get(severity, SLA_DEFAULT_DAYS)
+
+
+def triage_view(row, today=None):
+    """Effective triage for one finding row (stored row or defaults).
+
+    ``row`` carries the finding fields plus any ``triage_*`` columns
+    from the LEFT JOIN in list_findings. The effective due date is the
+    explicit due_date when set, else first_seen + SLA days. Overdue
+    means an active triage status on a still-Open finding whose due
+    date has passed; resolved/accepted-risk and scanner-resolved
+    findings are never overdue.
+    """
+    today = today or datetime.now(timezone.utc).date()
+    status = row.get("triage_status") or ("open" if row["state"] == "Open" else "resolved")
+    sla_days = _sla_days(row["severity"], row.get("triage_sla_days"))
+    due = row.get("triage_due_date")
+    if not due:
+        first = datetime.fromisoformat(row["first_seen"]).date()
+        due = (first + timedelta(days=sla_days)).isoformat()
+    overdue = (row["state"] == "Open" and status in TRIAGE_ACTIVE
+               and date.fromisoformat(due) < today)
+    return {"status": status, "owner": row.get("triage_owner"),
+            "due_date": due, "due_date_explicit": bool(row.get("triage_due_date")),
+            "sla_days": sla_days, "overdue": overdue,
+            "note": row.get("triage_note"),
+            "updated_by": row.get("triage_updated_by"),
+            "updated_at": row.get("triage_updated_at")}
+
+
+def triage_summary(rows, today=None):
+    """Triage/SLA rollup over list_findings rows (report bundle + API)."""
+    today = today or datetime.now(timezone.utc).date()
+    by_status = {status: 0 for status in TRIAGE_STATUSES}
+    overdue, unassigned, due_soon = [], 0, 0
+    for row in rows:
+        triage = row.get("triage") or triage_view(
+            {**row, "state": "Open" if row["state"] in {"Open", "Suppressed"} else row["state"]},
+            today)
+        if row["state"] not in {"Open", "Suppressed"}:
+            continue  # scanner-closed findings need no human triage
+        by_status[triage["status"]] = by_status.get(triage["status"], 0) + 1
+        if triage["status"] in TRIAGE_ACTIVE:
+            if not triage["owner"]:
+                unassigned += 1
+            due = date.fromisoformat(triage["due_date"])
+            if triage["overdue"]:
+                overdue.append({"id": row["id"], "finding_type": row.get("finding_type") or row["kind"],
+                                "severity": row["severity"], "identity": row["identity"],
+                                "status": triage["status"], "owner": triage["owner"],
+                                "due_date": triage["due_date"],
+                                "days_overdue": (today - due).days})
+            elif due <= today + timedelta(days=7):
+                due_soon += 1
+    overdue.sort(key=lambda item: (-item["days_overdue"], item["id"]))
+    return {"by_status": by_status, "active": sum(by_status[s] for s in TRIAGE_ACTIVE),
+            "overdue": len(overdue), "overdue_findings": overdue,
+            "unassigned_active": unassigned, "due_within_7_days": due_soon,
+            "sla_days_by_severity": dict(SLA_DAYS_BY_SEVERITY)}
+
+
+def set_triage(path, snapshot, finding_id, updates, actor, *, experimental=False):
+    """Apply a partial triage update; returns the effective triage view.
+
+    Only fields present in ``updates`` change (an explicit None clears
+    owner/due_date/sla_days/note). Every accepted update appends a
+    triage_events audit row in the same transaction.
+    """
+    unknown = set(updates) - {"status", "owner", "due_date", "sla_days", "note"}
+    if unknown or not updates:
+        raise ValueError("Provide at least one triage field to update.")
+    if "status" in updates and updates["status"] not in TRIAGE_STATUSES:
+        raise ValueError("Triage status must be one of: " + ", ".join(TRIAGE_STATUSES) + ".")
+    if updates.get("owner") is not None:
+        updates["owner"] = updates["owner"].strip() or None
+        if updates["owner"] and not _OWNER.fullmatch(updates["owner"]):
+            raise ValueError("Owner must be a plain name or username (max 80 characters).")
+    if updates.get("due_date") is not None:
+        try:
+            updates["due_date"] = date.fromisoformat(str(updates["due_date"])).isoformat()
+        except ValueError:
+            raise ValueError("Due date must be an ISO date (YYYY-MM-DD).") from None
+    if updates.get("sla_days") is not None and not 1 <= updates["sla_days"] <= 365:
+        raise ValueError("SLA days must be between 1 and 365.")
+    if updates.get("note") is not None:
+        updates["note"] = updates["note"].strip()[:500] or None
+    with transaction(path) as db:
+        if not scope_matches(db, snapshot["project_id"], snapshot["region"]):
+            raise ValueError("The finding store belongs to another workspace.")
+        row = db.execute("SELECT * FROM findings WHERE id=?", (finding_id,)).fetchone()
+        if row is None or (row["kind"] == "Experimental" and not experimental):
+            raise ValueError("The finding is unavailable.")
+        if row["state"] != "Open":
+            raise ValueError("Only an open finding can be triaged; this one is "
+                             f"{row['state'].lower()} in the saved evidence.")
+        current = db.execute("SELECT * FROM finding_triage WHERE finding=?",
+                             (finding_id,)).fetchone()
+        merged = {"status": "open", "owner": None, "due_date": None,
+                  "sla_days": None, "note": None}
+        if current:
+            merged.update({key: current[key] for key in merged})
+        merged.update(updates)
+        if merged["status"] == "accepted-risk" and not merged["note"]:
+            raise ValueError("Accepting a risk requires a note recording who accepted it and why.")
+        changed_at = datetime.now(timezone.utc).isoformat()
+        db.execute("""
+            INSERT INTO finding_triage VALUES (?,?,?,?,?,?,?,?)
+            ON CONFLICT(finding) DO UPDATE SET status=excluded.status, owner=excluded.owner,
+                due_date=excluded.due_date, sla_days=excluded.sla_days, note=excluded.note,
+                updated_by=excluded.updated_by, updated_at=excluded.updated_at
+        """, (finding_id, merged["status"], merged["owner"], merged["due_date"],
+              merged["sla_days"], merged["note"], actor, changed_at))
+        db.execute("""
+            INSERT INTO triage_events (finding,status,owner,due_date,sla_days,note,actor,changed_at)
+            VALUES (?,?,?,?,?,?,?,?)
+        """, (finding_id, merged["status"], merged["owner"], merged["due_date"],
+              merged["sla_days"], merged["note"], actor, changed_at))
+        joined = {**dict(row), "triage_status": merged["status"],
+                  "triage_owner": merged["owner"], "triage_due_date": merged["due_date"],
+                  "triage_sla_days": merged["sla_days"], "triage_note": merged["note"],
+                  "triage_updated_by": actor, "triage_updated_at": changed_at}
+        return {"id": finding_id, "triage": triage_view(joined)}
+
+
+def list_findings(path, project_id, region, *, kind=None, state=None, finding_type=None, experimental=False, limit=250,
+                  triage_status=None, owner=None, overdue=None, today=None):
     if not path.is_file():
         return []
+    today = today or datetime.now(timezone.utc).date()
+    # SQL mirrors of triage_view's effective status/due date, built from
+    # the same constants so filtering happens before LIMIT.
+    sla_case = "CASE f.severity " + " ".join(
+        f"WHEN '{name}' THEN {days}" for name, days in SLA_DAYS_BY_SEVERITY.items()
+    ) + f" ELSE {SLA_DEFAULT_DAYS} END"
+    effective_status = ("COALESCE(t.status, CASE WHEN f.state='Open' "
+                        "THEN 'open' ELSE 'resolved' END)")
+    effective_due = (f"COALESCE(t.due_date, date(f.first_seen, '+' || "
+                     f"COALESCE(t.sla_days, {sla_case}) || ' days'))")
+    is_overdue = (f"(f.state='Open' AND {effective_status} IN "
+                  f"('open','acknowledged','in-progress') AND {effective_due} < ?)")
     with transaction(path) as db:
         if not scope_matches(db, project_id, region):
             return []
         rows = db.execute(f"""
             WITH visible AS (
                 SELECT f.*, {FINDING_TYPE_SQL} AS finding_type, COALESCE(a.state, 'Not queued') AS delivery_state, a.attempts, a.result AS delivery_result,
+                       t.status AS triage_status, t.owner AS triage_owner, t.due_date AS triage_due_date,
+                       t.sla_days AS triage_sla_days, t.note AS triage_note,
+                       t.updated_by AS triage_updated_by, t.updated_at AS triage_updated_at,
+                       {effective_status} AS effective_triage_status,
+                       {is_overdue} AS triage_overdue,
                        CASE WHEN f.state='Open' THEN
                            (SELECT MAX(s.expires) FROM suppressions s WHERE s.finding=f.id AND s.expires>?)
                        END AS suppression_expires
                 FROM findings f LEFT JOIN alerts a ON a.finding=f.id
+                LEFT JOIN finding_triage t ON t.finding=f.id
                 WHERE (? IS NULL OR f.kind=?) AND (? OR f.kind<>'Experimental')
             )
             SELECT * FROM visible
             WHERE (? IS NULL OR CASE WHEN suppression_expires IS NOT NULL THEN 'Suppressed' ELSE state END=?)
               AND (? IS NULL OR finding_type=?)
+              AND (? IS NULL OR effective_triage_status=?)
+              AND (? IS NULL OR LOWER(COALESCE(triage_owner,''))=LOWER(?))
+              AND (? IS NULL OR triage_overdue=?)
             ORDER BY last_seen DESC, id LIMIT ?
-        """, (int(time.time()), kind, kind, experimental, state, state, finding_type, finding_type, limit)).fetchall()
+        """, (today.isoformat(), int(time.time()), kind, kind, experimental, state, state,
+              finding_type, finding_type, triage_status, triage_status,
+              owner, owner, overdue, None if overdue is None else int(overdue),
+              limit)).fetchall()
         result = []
         for row in rows:
             item = {**dict(row), "evidence": json.loads(row["evidence"]), "revision": revision(row)}
+            item["triage"] = triage_view(item, today)
+            for column in ("triage_status", "triage_owner", "triage_due_date", "triage_sla_days",
+                           "triage_note", "triage_updated_by", "triage_updated_at",
+                           "effective_triage_status", "triage_overdue"):
+                item.pop(column)
             expires = item.pop("suppression_expires")
             if expires is not None:
                 item.update(state="Suppressed", suppressed_until=utc_timestamp(expires))
@@ -393,6 +577,12 @@ def audit_rows(path, project_id, region):
                    s.reason, s.scan_version, s.baseline_version, NULL, s.finding,
                    strftime('%Y-%m-%dT%H:%M:%S+00:00',s.expires,'unixepoch'), s.source_event_ids
             FROM suppressions s JOIN findings f ON s.finding=f.id
+            UNION ALL
+            SELECT 'Triage: ' || e.status, f.identity, e.actor, e.changed_at,
+                   TRIM(COALESCE(e.note,'') || ' [owner=' || COALESCE(e.owner,'unassigned')
+                        || ' due=' || COALESCE(e.due_date,'severity SLA') || ']'),
+                   NULL, NULL, NULL, e.finding, NULL, NULL
+            FROM triage_events e JOIN findings f ON e.finding=f.id
             ORDER BY utc_time, operation
         """).fetchall()
         observations = {}

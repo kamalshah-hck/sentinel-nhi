@@ -12,7 +12,7 @@
       <label class="check" for="administration-activity_enabled"><input id="administration-activity_enabled" name="activity_enabled" type="checkbox">Use saved CloudTrail evidence</label>
       <label class="check" for="administration-experimental_enabled"><input id="administration-experimental_enabled" name="experimental_enabled" type="checkbox">Show experimental analysis</label>
       <label for="administration-reason">Reason<input id="administration-reason" name="reason" maxlength="500" required></label><button class="primary">Save settings</button>
-    </form><pre id="admin-audit" aria-live="polite">Loading audit…</pre>
+    </form><p class="small-note"><a href="/admin/audit.csv">Download audit log CSV (masked: account IDs ****last4, secrets redacted)</a></p><pre id="admin-audit" aria-live="polite">Loading audit…</pre>
   </details>
   <details><summary>Dashboard users</summary>
     <div id="admin-users" aria-live="polite"></div>

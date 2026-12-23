@@ -473,6 +473,9 @@ class FindingFilters(BaseModel):
     kind: Literal["Drift", "Lifecycle", "Risk", "Experimental"] | None = None
     finding_type: Literal[*findings.FINDING_TYPES] | None = None
     state: Literal["Open", "Approved", "Resolved", "Superseded", "Suppressed"] | None = None
+    triage_status: Literal[*findings.TRIAGE_STATUSES] | None = None
+    owner: str | None = Field(default=None, max_length=80)
+    overdue: bool | None = None
 
 
 def visible_findings(request, filters, *, limit=250):
@@ -484,6 +487,41 @@ def visible_findings(request, filters, *, limit=250):
 @app.get("/findings")
 def list_findings(request: Request, filters: Annotated[FindingFilters, Query()]):
     return visible_findings(request, filters)
+
+
+@app.get("/findings/triage-summary")
+def findings_triage_summary(request: Request):
+    """Triage/SLA rollup over stored findings (no AWS call)."""
+    rows = visible_findings(request, FindingFilters(), limit=10000)
+    return findings.triage_summary(rows)
+
+
+class TriageRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal[*findings.TRIAGE_STATUSES] | None = None
+    owner: str | None = Field(default=None, max_length=80)
+    due_date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    sla_days: int | None = Field(default=None, ge=1, le=365)
+    note: str | None = Field(default=None, max_length=500)
+
+
+@app.post("/findings/{finding_id}/triage")
+def triage_finding(finding_id: str, payload: TriageRequest, request: Request):
+    """Partial triage update (Analyst); omitted fields stay unchanged,
+    an explicit null clears owner/due_date/sla_days/note."""
+    updates = {name: getattr(payload, name) for name in payload.model_fields_set}
+    if not updates:
+        raise HTTPException(422, "Provide at least one triage field to update.")
+    snapshot, settings = request.state.snapshot, request.state.settings
+    try:
+        with analyst_mutation(request) as actor:
+            check_saved_version(snapshot, settings)
+            return findings.set_triage(
+                baseline.DATABASE, snapshot, finding_id, updates, actor.username,
+                experimental=settings.experimental_enabled and settings.activity_enabled)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @app.post("/findings/refresh")

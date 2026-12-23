@@ -79,8 +79,10 @@ def test_disabled_buttons_explain_why():
 
 
 def test_consequential_actions_ask_for_confirmation():
-    # Baseline approval, drift approval, suppression: exactly these three.
-    assert GOVERNANCE.count("window.confirm(") == 3
+    # Baseline approval, drift approval, suppression, accepting a
+    # triage risk: exactly these four.
+    assert GOVERNANCE.count("window.confirm(") == 4
+    assert "Accept this risk?" in GOVERNANCE
     assert "Approve this identity's current permissions as its baseline?" \
         in GOVERNANCE
     assert 'formValue(form, "decision") === "Approve"' in GOVERNANCE

@@ -11,7 +11,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from sentinel_nhi import access
+from sentinel_nhi import access, http_security, reports
 from sentinel_nhi.discovery import SNAPSHOT
 from sentinel_nhi.workspace_pages import PAGES
 from sentinel_nhi.postgres_inventory import DSN_KEY, latest_inventory
@@ -21,11 +21,16 @@ router = APIRouter()
 PUBLIC = {("GET", path) for path in PAGES} | {
     ("GET", "/health"), ("GET", "/assets/governance.js"), ("POST", "/auth/login"),
 }
-SCOPE_EXEMPT = {"/auth/me", "/auth/logout", "/admin/settings", "/admin/users", "/admin/audit"}
+SCOPE_EXEMPT = {"/auth/me", "/auth/logout", "/admin/settings", "/admin/users",
+                "/admin/audit", "/admin/audit.csv"}
 
 
-def failure(status, message):
-    return JSONResponse({"detail": message}, status_code=status, headers={"Cache-Control": "no-store"})
+def failure(status, message, request=None, retry_after=None):
+    response = JSONResponse({"detail": message}, status_code=status)
+    if retry_after:
+        response.headers["Retry-After"] = str(retry_after)
+    return http_security.apply_security_headers(
+        response, https=bool(request and request.url.scheme == "https"))
 
 
 def request_has_intent(request):
@@ -42,22 +47,39 @@ def request_has_intent(request):
     return True
 
 
+def _client_ip(request):
+    return request.client.host if request.client else "unknown"
+
+
 async def guard(request, call_next):
     from starlette.concurrency import run_in_threadpool
 
     if request.method not in {"GET", "HEAD", "OPTIONS"} and not request_has_intent(request):
-        return failure(403, "Send this action from the local Sentinel dashboard.")
+        return failure(403, "Send this action from the local Sentinel dashboard.", request)
+    if (request.method, request.url.path) == ("POST", "/auth/login"):
+        # Per-IP attempt bucket on top of the SRS 5.4 per-user+IP
+        # lockout in access.login (which stays authoritative).
+        allowed, retry = http_security.login_limiter.check(_client_ip(request))
+        if not allowed:
+            return failure(429, "Too many sign-in attempts from this address. "
+                                "Try again shortly.", request, retry_after=retry)
     if (request.method, request.url.path) in PUBLIC:
         response = await call_next(request)
     else:
         error = await run_in_threadpool(authorize, request)
         if error is not None:
             return error
+        actor = getattr(request.state, "actor", None)
+        key = actor.username if actor else _client_ip(request)
+        allowed, retry = http_security.api_limiter.check(key)
+        if allowed and request.method not in {"GET", "HEAD", "OPTIONS"}:
+            allowed, retry = http_security.mutation_limiter.check(key)
+        if not allowed:
+            return failure(429, "Too many requests. Slow down and try again shortly.",
+                           request, retry_after=retry)
         response = await call_next(request)
-    response.headers["Cache-Control"] = "no-store"
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["X-Frame-Options"] = "DENY"
-    return response
+    return http_security.apply_security_headers(
+        response, https=request.url.scheme == "https")
 
 
 def read_inventory(path, settings):
@@ -74,12 +96,12 @@ def authorize(request):
     token = request.cookies.get(access.COOKIE, "")
     path = access.DATABASE
     if not token or len(token) > 128 or not path.is_file():
-        return failure(401, "Sign in to Sentinel.")
+        return failure(401, "Sign in to Sentinel.", request)
     # Read-write: authenticated() records session activity for idle expiry.
     with access.transaction(path) as db:
         actor = access.authenticated(db, token, int(time.time()))
         if actor is None:
-            return failure(401, "Your Sentinel session expired or was revoked.")
+            return failure(401, "Your Sentinel session expired or was revoked.", request)
         _, settings = access.configuration(db)
     request.state.actor = actor
     request.state.settings = settings
@@ -87,11 +109,11 @@ def authorize(request):
         try:
             snapshot = read_inventory(SNAPSHOT, settings)
         except FileNotFoundError:
-            return failure(404, "No inventory snapshot has been collected.")
+            return failure(404, "No inventory snapshot has been collected.", request)
         except (OSError, ValueError):
-            return failure(503, "The saved inventory could not be read.")
+            return failure(503, "The saved inventory could not be read.", request)
         if (snapshot.get("project_id"), snapshot.get("region")) != (settings.project_id, settings.region):
-            return failure(403, "The saved inventory is outside this dashboard's authorized project and Region.")
+            return failure(403, "The saved inventory is outside this dashboard's authorized project and Region.", request)
         request.state.snapshot = snapshot
     return None
 
@@ -227,3 +249,23 @@ def get_audit(request: Request):
     with access.transaction(access.DATABASE) as db:
         rows = db.execute("SELECT * FROM audit ORDER BY id DESC LIMIT 100").fetchall()
     return [{**dict(row), "detail": json.loads(row["detail"])} for row in rows]
+
+
+@router.get("/admin/audit.csv")
+def get_audit_csv(request: Request):
+    """Full dashboard audit log as CSV, masked for sharing.
+
+    Account IDs become ****last4; secret-named detail keys, access
+    keys, URLs (e.g. webhooks) and secret assignments in free text are
+    redacted (http_security.masked_audit_rows). The in-dashboard JSON
+    view above stays unmasked for the signed-in Administrator.
+    """
+    require(request, "Administrator")
+    with access.transaction(access.DATABASE) as db:
+        rows = db.execute("SELECT * FROM audit ORDER BY id").fetchall()
+    metadata = {"export": "dashboard audit log (masked)",
+                "masking": "account IDs ****last4; secrets redacted",
+                "rows": len(rows)}
+    return reports.csv_report("sentinel-audit-log.csv", metadata,
+                              http_security.AUDIT_EXPORT_FIELDS,
+                              http_security.masked_audit_rows(rows))

@@ -20,8 +20,12 @@ not remediate or change monitored permissions.
 > original ≈71% estimate; twelve requirements remain capped at 0.75
 > because their acceptance gates are unmet, and the anomaly module
 > is experimental); the stable demonstration scope is ≈30% (a
-> selected subset, not the total). Local test suite: 227/227 pytest
-> (no AWS calls).
+> selected subset, not the total). Local test suite: 297/297 pytest
+> (no AWS calls). Findings carry a triage workflow (status, owner,
+> due date, severity-based SLA with overdue tracking) surfaced in the
+> UI, API and report bundle; the dashboard API is rate-limited with
+> security headers on every response and a masked audit-log CSV
+> export.
 > M3/M4/M9 are locally verified. On 2026-12-22, M1/M2/M5 were
 > live-verified in our own AWS lab account (ap-southeast-2): discovery
 > collected 18 identities with status complete and 0 errors, T1/T2/T3

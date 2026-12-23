@@ -19,6 +19,15 @@ Parameters:
     MinLength: 16
     MaxLength: 128
     NoEcho: true
+  AuditRoleName:
+    Type: String
+    Default: SentinelNHI-Audit-ReadOnly
+    Description: >
+      Name for the audit role. Leave the default unless a role of that
+      name already exists in this account (for example a second audit
+      deployment alongside the first).
+    AllowedPattern: "^[A-Za-z0-9+=,.@_-]{1,64}$"
+    ConstraintDescription: Must be a valid IAM role name (1-64 characters).
   PermissionMode:
     Type: String
     Default: CustomScoped
@@ -52,7 +61,7 @@ Resources:
   SentinelNhiAuditRole:
     Type: AWS::IAM::Role
     Properties:
-      RoleName: SentinelNHI-Audit-ReadOnly
+      RoleName: {Ref: AuditRoleName}
       Description: Read-only role for Sentinel-NHI NHI drift audit. Revoke by deleting this role/stack.
       MaxSessionDuration: {Ref: MaxSessionDurationSeconds}
       AssumeRolePolicyDocument:

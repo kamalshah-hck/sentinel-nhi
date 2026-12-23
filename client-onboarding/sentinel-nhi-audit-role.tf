@@ -17,7 +17,7 @@ terraform {
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = ">= 5.0"
+      version = ">= 5.0, < 7.0"
     }
   }
 }
@@ -38,6 +38,16 @@ variable "external_id" {
   validation {
     condition     = length(var.external_id) >= 16 && length(var.external_id) <= 128
     error_message = "external_id must be 16-128 characters."
+  }
+}
+
+variable "audit_role_name" {
+  type        = string
+  default     = "SentinelNHI-Audit-ReadOnly"
+  description = "Name for the audit role. Leave the default unless a role of that name already exists in this account (for example a second audit deployment alongside the first)."
+  validation {
+    condition     = can(regex("^[A-Za-z0-9+=,.@_-]{1,64}$", var.audit_role_name))
+    error_message = "audit_role_name must be a valid IAM role name (1-64 characters)."
   }
 }
 
@@ -85,7 +95,7 @@ data "aws_iam_policy_document" "trust" {
 }
 
 resource "aws_iam_role" "sentinel_nhi_audit" {
-  name                 = "SentinelNHI-Audit-ReadOnly"
+  name                 = var.audit_role_name
   description          = "Read-only role for Sentinel-NHI NHI drift audit. Revoke by deleting this role."
   assume_role_policy   = data.aws_iam_policy_document.trust.json
   max_session_duration = var.max_session_duration_seconds

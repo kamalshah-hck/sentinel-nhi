@@ -16,7 +16,10 @@ bundle directory containing:
   provisional flag and bounds-first risk presentation
   (``reports.csv_report`` + ``reports.inventory_rows``);
 - ``findings.csv`` — one row per stored finding (type, severity,
-  state, masked identity, evidence summary and limits);
+  state, masked identity, evidence summary and limits, triage
+  status/owner/due date and SLA overdue flag); the executive summary
+  carries a Triage and SLA section (status counts, overdue findings,
+  unassigned actives) mirrored in the manifest;
 - ``evidence-manifest.json`` — provenance and integrity record:
   generation time, snapshot collection time/status/region, masked
   account (``****last4``), data origin, identity/finding counts,
@@ -88,6 +91,8 @@ FINDING_FIELDS = (
     "id", "finding_type", "kind", "severity", "state", "identity",
     "first_seen", "last_seen", "summary", "uncertainty",
     "delivery_state", "attempts", "suppressed_until",
+    "triage_status", "triage_owner", "triage_due_date", "sla_days",
+    "sla_overdue", "triage_updated_by", "triage_updated_at",
 )
 
 
@@ -338,6 +343,13 @@ def _finding_rows(rows):
             "delivery_state": row.get("delivery_state"),
             "attempts": row.get("attempts") or 0,
             "suppressed_until": row.get("suppressed_until"),
+            "triage_status": (row.get("triage") or {}).get("status"),
+            "triage_owner": (row.get("triage") or {}).get("owner"),
+            "triage_due_date": (row.get("triage") or {}).get("due_date"),
+            "sla_days": (row.get("triage") or {}).get("sla_days"),
+            "sla_overdue": (row.get("triage") or {}).get("overdue"),
+            "triage_updated_by": (row.get("triage") or {}).get("updated_by"),
+            "triage_updated_at": (row.get("triage") or {}).get("updated_at"),
         })
 
 
@@ -542,11 +554,17 @@ def _candidate_summary(snapshot, rows, data_dir, activity_path):
 
 
 def _next_steps(origin, snapshot, scan, identity_counts, finding_counts,
-                top_risks, candidates):
+                top_risks, candidates, triage=None):
     steps = []
     by_type = finding_counts["by_type"]
     severe = sum(finding_counts["by_severity"].get(name, 0)
                  for name in ("Critical", "High"))
+    if triage and triage["overdue"]:
+        steps.append(f"[ ] Clear the {triage['overdue']} SLA-overdue finding(s) "
+                     "first (Triage and SLA above; owners/due dates in findings.csv).")
+    if triage and triage["unassigned_active"]:
+        steps.append(f"[ ] Assign an owner to the {triage['unassigned_active']} "
+                     "active finding(s) with no triage owner.")
     if severe:
         steps.append(f"[ ] Review the {severe} Critical/High stored finding(s) "
                      "first (Top risks above; detail in findings.csv).")
@@ -651,8 +669,9 @@ def _executive_summary(origin, origin_basis, snapshot, scan, identity_counts,
     severity = _ordered_severity_counts(finding_rows)
     open_total = finding_counts["by_state"].get("Open", 0)
     top_risks = _top_risks(rows, finding_rows)
+    triage = findings.triage_summary(finding_rows)
     steps = _next_steps(origin, snapshot, scan, identity_counts,
-                        finding_counts, top_risks, candidates)
+                        finding_counts, top_risks, candidates, triage)
     origin_label = {"synthetic_demo": "SYNTHETIC DEMO DATA - synthetic_demo",
                     "live": "live (live_scan stamp)",
                     "unknown": "UNKNOWN - not live evidence"}[origin]
@@ -733,9 +752,33 @@ def _executive_summary(origin, origin_basis, snapshot, scan, identity_counts,
             "No candidate draft is supported by the saved evidence; see "
             "per-identity reasons in evidence-manifest.json "
             "(executive_summary.candidates).")
+    triage_lines = [
+        "By triage status (open/suppressed findings only): "
+        + ", ".join(f"{status} {count}" for status, count in triage["by_status"].items())
+        + f". Active {triage['active']}; SLA overdue {triage['overdue']}; "
+        f"due within 7 days {triage['due_within_7_days']}; "
+        f"active with no owner {triage['unassigned_active']}.",
+        "SLA defaults from first observed: "
+        + ", ".join(f"{name} {days}d" for name, days
+                    in triage["sla_days_by_severity"].items())
+        + "; an explicit owner/due date set in triage wins. Triage "
+        "tracks the human response only — a resolved/accepted-risk "
+        "triage status does not prove the condition is gone; the "
+        "scanner state in findings.csv decides that.",
+    ]
+    for item in triage["overdue_findings"][:TOP_RISKS_LIMIT]:
+        triage_lines.append(
+            f"- OVERDUE {item['days_overdue']}d: {item['finding_type']} / "
+            f"{item['severity']} / {item['identity']} - status {item['status']}, "
+            f"owner {item['owner'] or 'unassigned'}, due {item['due_date']}.")
+    if triage["overdue"] > TOP_RISKS_LIMIT:
+        triage_lines.append(
+            f"+{triage['overdue'] - TOP_RISKS_LIMIT} more overdue finding(s) in "
+            "evidence-manifest.json (executive_summary.triage.overdue_findings).")
     sections = [
         ("", header),
         ("Findings by severity", severity_lines),
+        ("Triage and SLA", triage_lines),
         ("Top risks", risk_lines),
         ("Candidate policies", candidate_lines),
         ("Next steps checklist", steps),
@@ -745,6 +788,7 @@ def _executive_summary(origin, origin_basis, snapshot, scan, identity_counts,
     record = {
         "findings_by_severity": severity,
         "open_findings": open_total,
+        "triage": triage,
         "top_risks": top_risks,
         "candidates": candidates,
         "next_steps": steps,

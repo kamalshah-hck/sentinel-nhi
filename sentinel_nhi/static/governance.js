@@ -379,6 +379,67 @@ function suppressionForm(row) {
   return detail;
 }
 
+const TRIAGE_LABELS = {open: "Open", acknowledged: "Acknowledged", "in-progress": "In progress",
+  resolved: "Resolved", "accepted-risk": "Accepted risk"};
+
+function triageLine(row) {
+  const triage = row.triage;
+  if (!triage) return null;
+  return text("p", "Triage " + (TRIAGE_LABELS[triage.status] || triage.status)
+    + " · Owner " + (triage.owner || "unassigned")
+    + " · Due " + triage.due_date + (triage.due_date_explicit ? "" : " (SLA " + triage.sla_days + "d)")
+    + (triage.overdue ? " · OVERDUE" : "")
+    + (triage.updated_by ? " · Updated by " + triage.updated_by + " " + localTime(triage.updated_at) : "")
+    + (triage.note ? " · " + triage.note : ""), "small-note");
+}
+
+function triageForm(row) {
+  const form = text("form", "", "work-form");
+  const choice = document.createElement("select");
+  choice.name = "status";
+  for (const [value, label] of Object.entries(TRIAGE_LABELS)) {
+    const option = text("option", label);
+    option.value = value;
+    choice.append(option);
+  }
+  choice.value = row.triage?.status || "open";
+  choice.id = nextFieldId("triage-status");
+  const statusLabel = text("label", "Triage status");
+  statusLabel.htmlFor = choice.id;
+  statusLabel.append(choice);
+  form.append(statusLabel);
+  makeInput(form, "Owner", "owner", 80, "Who owns this?", false);
+  formField(form, "owner").value = row.triage?.owner || "";
+  makeInput(form, "Due date (optional)", "due_date", 10, "YYYY-MM-DD", false);
+  const due = formField(form, "due_date");
+  due.type = "date";
+  if (row.triage?.due_date_explicit) due.value = row.triage.due_date;
+  makeInput(form, "Triage note", "note", 500, "Required to accept risk", false);
+  formField(form, "note").value = row.triage?.note || "";
+  const submit = submitButton(form, "Save triage");
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (choice.value === "accepted-risk" && !window.confirm("Accept this risk? The finding stays in evidence and the note records who accepted it and why.")) return;
+    submit.disabled = true;
+    submit.textContent = "Saving triage…";
+    const message = el("findings-action");
+    try {
+      const result = await api("/findings/" + row.id + "/triage", "POST", {
+        status: choice.value,
+        owner: formValue(form, "owner").trim() || null,
+        due_date: due.value || null,
+        note: formValue(form, "note").trim() || null});
+      message.textContent = "Triage saved · " + (TRIAGE_LABELS[result.triage.status] || result.triage.status)
+        + " · Due " + result.triage.due_date + (result.triage.overdue ? " · OVERDUE" : "");
+      await loadFindings();
+    } catch (error) { message.textContent = error.message; }
+    finally { submit.disabled = false; submit.textContent = "Save triage"; }
+  });
+  const detail = document.createElement("details");
+  detail.append(text("summary", "Triage: status, owner, due date"), form);
+  return detail;
+}
+
 async function loadFindings() {
   const panel = el("finding-results"), sequence = ++findingSequence;
   const query = formQuery(el("finding-filters"));
@@ -394,7 +455,11 @@ async function loadFindings() {
     if (rows.length) {
       const open = rows.filter(row => row.state === "Open").length;
       const severe = rows.filter(row => row.state === "Open" && ["Critical", "High"].includes(row.severity)).length;
-      panel.append(text("p", rows.length + " finding(s) shown · " + open + " open · " + severe + " open Critical/High — triage those first.", "activity-summary"));
+      const overdue = rows.filter(row => row.triage?.overdue).length;
+      const unassigned = rows.filter(row => row.state === "Open" && !row.triage?.owner
+        && ["open", "acknowledged", "in-progress"].includes(row.triage?.status)).length;
+      panel.append(text("p", rows.length + " finding(s) shown · " + open + " open · " + severe + " open Critical/High — triage those first."
+        + " · " + overdue + " SLA overdue · " + unassigned + " active unassigned.", "activity-summary"));
     }
     if (!rows.length) panel.append(text("p", "No findings match these filters. Clear the filters above, or use Sync saved evidence to refresh findings from the latest scan.", "subtle"));
     for (const row of rows) {
@@ -408,7 +473,10 @@ async function loadFindings() {
       showConfigurationChanges(item, row.evidence.comparison);
       if (row.reviews?.length) item.append(disclosure("Review audit", row.reviews));
       if (row.suppressed_until) item.append(text("p", "Suppressed until " + localTime(row.suppressed_until), "small-note"));
+      const triage = triageLine(row);
+      if (triage) item.append(triage);
       if (row.state === "Open" && hasRole("Analyst")) {
+        item.append(triageForm(row));
         if (row.kind === "Drift") item.append(reviewForm(row));
         item.append(suppressionForm(row));
       }
