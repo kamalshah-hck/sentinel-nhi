@@ -235,6 +235,9 @@ def test_executive_summary_is_first_pages(seeded, tmp_path):
     executive = " ".join(pages[:2])
     # Executive summary leads; the findings report starts after it.
     assert "Executive summary" in pages[0]
+    # Synthetic label rides the footer of every page, not just page 1.
+    assert all("SYNTHETIC DEMO DATA" in page and "not live AWS evidence" in page
+               for page in pages)
     assert "Findings report" not in executive
     assert any("Findings report" in page for page in pages[2:])
     for heading in ("Findings by severity", "Top risks", "Candidate policies",

@@ -121,7 +121,8 @@ def findings_pdf(meta, rows, summary=(), executive=()):
         canvas.line(46, 34, A4[0] - 46, 34)
         canvas.setFont(regular, 8)
         canvas.setFillColor(muted)
-        canvas.drawString(46, 22, "Authorized workspace evidence")
+        canvas.drawString(46, 22, "SYNTHETIC DEMO DATA \u2014 not live AWS evidence"
+                          if meta.get("synthetic") else "Authorized workspace evidence")
         canvas.drawRightString(A4[0] - 46, 22, f"Page {doc.page}")
 
     filters = ", ".join(f"{key} = {value}" for key, value in meta["filters"].items() if value) or "All visible findings"

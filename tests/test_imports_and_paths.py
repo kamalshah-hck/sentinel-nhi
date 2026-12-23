@@ -41,3 +41,9 @@ def test_profile_and_region_defaults_and_overrides(monkeypatch):
     assert paths.region() == "ap-southeast-2"
     assert paths.profile("other") == "other"
     assert paths.region("eu-west-1") == "eu-west-1"
+
+
+def test_package_version_is_single_sourced():
+    from sentinel_nhi.main import app
+    assert sentinel_nhi.__version__ == "0.2.0"
+    assert app.version == sentinel_nhi.__version__

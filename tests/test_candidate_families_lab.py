@@ -21,6 +21,8 @@ ARNS = {
                        f"arn:aws:secretsmanager:ap-southeast-2:{ACCOUNT}:secret:removed"),
     "lambda": (f"arn:aws:lambda:ap-southeast-2:{ACCOUNT}:function:kept",
                f"arn:aws:lambda:ap-southeast-2:{ACCOUNT}:function:removed"),
+    "dynamodb": (f"arn:aws:dynamodb:ap-southeast-2:{ACCOUNT}:table/demo",) * 2,
+    "s3": ("arn:aws:s3:::demo-bucket/probe.txt",) * 2,
 }
 
 
@@ -205,6 +207,67 @@ def test_error_message_scrubs_account_ids():
     assert harness._error_message(denied) == "denied for ****9012"
 
 
+def test_dynamodb_and_s3_setups_params_pass_botocore_validation():
+    """New family setups: exact create params, cleanup registered first."""
+    dynamodb = boto3.client("dynamodb", region_name="ap-southeast-2",
+                            aws_access_key_id="test", aws_secret_access_key="test")
+    s3 = boto3.client("s3", region_name="ap-southeast-2",
+                      aws_access_key_id="test", aws_secret_access_key="test")
+
+    class Session:
+        region_name = "ap-southeast-2"
+
+        def client(self, name, config=None):
+            return {"dynamodb": dynamodb, "s3": s3}[name]
+
+    table_arn = ARNS["dynamodb"][0]
+    with Stubber(dynamodb) as stub:
+        stub.add_response("create_table",
+                          {"TableDescription": {"TableArn": table_arn,
+                                                "TableStatus": "CREATING"}},
+                          {"TableName": "sentinelnhi-replay-ddb-run1234567",
+                           "BillingMode": "PAY_PER_REQUEST",
+                           "AttributeDefinitions": [
+                               {"AttributeName": "pk", "AttributeType": "S"}],
+                           "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}],
+                           "Tags": [{"Key": k, "Value": v}
+                                    for k, v in harness.TAGS.items()]})
+        stub.add_response("describe_table",
+                          {"Table": {"TableStatus": "ACTIVE"}})
+        stub.add_response("put_item", {},
+                          {"TableName": "sentinelnhi-replay-ddb-run1234567",
+                           "Item": {"pk": {"S": "probe"}}})
+        cleanup = harness.Cleanup()
+        result = harness._setup_dynamodb(Session(), None, cleanup, "run1234567")
+        stub.assert_no_pending_responses()
+    assert result == (table_arn, table_arn, "sentinelnhi-replay-ddb-run1234567",
+                      "sentinelnhi-replay-ddb-run1234567", "")
+    assert [label for label, *_ in cleanup.steps] == ["dynamodb:delete_table"]
+
+    bucket = "sentinelnhi-replay-s3-run1234567"
+    with Stubber(s3) as stub:
+        stub.add_response("create_bucket", {"Location": "/x"},
+                          {"Bucket": bucket,
+                           "CreateBucketConfiguration":
+                               {"LocationConstraint": "ap-southeast-2"}})
+        stub.add_response("put_bucket_tagging", {},
+                          {"Bucket": bucket,
+                           "Tagging": {"TagSet": [{"Key": k, "Value": v}
+                                                  for k, v in harness.TAGS.items()]}})
+        stub.add_response("put_object", {},
+                          {"Bucket": bucket, "Key": "replay-probe.txt",
+                           "Body": b"sentinel-nhi replay probe"})
+        cleanup = harness.Cleanup()
+        result = harness._setup_s3(Session(), None, cleanup, "run1234567")
+        stub.assert_no_pending_responses()
+    arn = f"arn:aws:s3:::{bucket}/replay-probe.txt"
+    assert result == (arn, arn, f"{bucket}/replay-probe.txt",
+                      f"{bucket}/replay-probe.txt", "")
+    # Reverse-order cleanup deletes the object before the bucket.
+    assert [label for label, *_ in cleanup.steps] == [
+        "s3:delete_bucket", "s3:delete_object"]
+
+
 def test_main_refuses_without_confirmation(monkeypatch):
     monkeypatch.delenv("SENTINEL_NHI_LIVE_AWS", raising=False)
     with pytest.raises(SystemExit, match="Refusing to run"):
@@ -254,3 +317,50 @@ def test_handler_sqs_action_split(monkeypatch):
     assert denied == {"invocation_id": "req-1", "family": "sqs", "case": "removed",
                       "ok": False, "error_code": "AccessDenied"}
     assert [kind for kind, _ in calls] == ["send", "receive"]
+
+
+def test_handler_dynamodb_action_split(monkeypatch):
+    calls = []
+
+    class FakeDynamoDB:
+        def get_item(self, **kwargs):
+            calls.append(("get", kwargs["TableName"], kwargs["Key"]))
+
+        def put_item(self, **kwargs):
+            calls.append(("put", kwargs["TableName"]))
+            raise ClientError({"Error": {"Code": "AccessDeniedException"}},
+                              "PutItem")
+
+    monkeypatch.setenv("FAMILY", "dynamodb")
+    monkeypatch.setenv("TARGET_KEPT", "demo-table")
+    monkeypatch.setenv("TARGET_REMOVED", "demo-table")
+    monkeypatch.setitem(handler._CLIENTS, "dynamodb", FakeDynamoDB())
+    assert handler.handler({"case": "kept"}, _Ctx())["ok"] is True
+    denied = handler.handler({"case": "removed"}, _Ctx())
+    assert denied["ok"] is False
+    assert denied["error_code"] == "AccessDeniedException"
+    assert calls == [("get", "demo-table", {"pk": {"S": "probe"}}),
+                     ("put", "demo-table")]
+
+
+def test_handler_s3_tagging_action_split(monkeypatch):
+    calls = []
+
+    class FakeS3:
+        def get_object_tagging(self, **kwargs):
+            calls.append(("get_tagging", kwargs["Bucket"], kwargs["Key"]))
+
+        def put_object_tagging(self, **kwargs):
+            calls.append(("put_tagging", kwargs["Bucket"], kwargs["Key"]))
+            raise ClientError({"Error": {"Code": "AccessDenied"}},
+                              "PutObjectTagging")
+
+    monkeypatch.setenv("FAMILY", "s3")
+    monkeypatch.setenv("TARGET_KEPT", "demo-bucket/probe.txt")
+    monkeypatch.setenv("TARGET_REMOVED", "demo-bucket/probe.txt")
+    monkeypatch.setitem(handler._CLIENTS, "s3", FakeS3())
+    assert handler.handler({"case": "kept"}, _Ctx())["ok"] is True
+    denied = handler.handler({"case": "removed"}, _Ctx())
+    assert denied["ok"] is False and denied["error_code"] == "AccessDenied"
+    assert calls == [("get_tagging", "demo-bucket", "probe.txt"),
+                     ("put_tagging", "demo-bucket", "probe.txt")]

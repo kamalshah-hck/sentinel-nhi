@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 import json
+import logging
 import os
 import time
 from typing import Literal
@@ -17,6 +18,7 @@ from sentinel_nhi.workspace_pages import PAGES
 from sentinel_nhi.postgres_inventory import DSN_KEY, latest_inventory
 
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 PUBLIC = {("GET", path) for path in PAGES} | {
     ("GET", "/health"), ("GET", "/assets/governance.js"), ("POST", "/auth/login"),
@@ -52,6 +54,17 @@ def _client_ip(request):
 
 
 async def guard(request, call_next):
+    try:
+        return await _guard(request, call_next)
+    except Exception:
+        # Unhandled errors must not escape as a bare 500 without the
+        # security headers (or with internals in the body). Log the
+        # traceback server-side; the caller gets a generic message.
+        logger.exception("Unhandled dashboard error")
+        return failure(500, "Internal server error.", request)
+
+
+async def _guard(request, call_next):
     from starlette.concurrency import run_in_threadpool
 
     if request.method not in {"GET", "HEAD", "OPTIONS"} and not request_has_intent(request):
@@ -148,7 +161,12 @@ def login(payload: Login, request: Request, response: Response):
             if previous:
                 access.logout(db, previous)
     if token is None:
-        raise HTTPException(429 if error.startswith("Too many") else 401, error)
+        if error.startswith("Too many"):
+            # SRS 5.4 restriction: tell callers when to retry (the
+            # full restriction length is the honest upper bound).
+            raise HTTPException(429, error, headers={
+                "Retry-After": str(access.LOGIN_RESTRICTION_SECONDS)})
+        raise HTTPException(401, error)
     response.set_cookie(access.COOKIE, token, max_age=access.SESSION_SECONDS, httponly=True,
                         secure=request.url.scheme == "https", samesite="strict")
     return {"signed_in": True}

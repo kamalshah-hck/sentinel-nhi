@@ -1,8 +1,11 @@
 """Evidence gate and subtractive draft for an explicitly bounded policy subset.
 
-Supported families: S3 objects, DynamoDB tables, SQS queues, SNS topics,
-Lambda functions, KMS keys and Secrets Manager secrets — exact resources
-only, removal only where verified observation coverage exists.
+Supported families: S3 objects (including object tagging), DynamoDB
+tables, SQS queues, SNS topics, Lambda functions, KMS keys and Secrets
+Manager secrets — exact resources only, removal only where verified
+observation coverage exists. Bucket-level S3 actions (e.g. ListBucket)
+are deliberately excluded: their resource is the bucket ARN, not an
+exact object, so they cannot ride the exact-object coverage gate.
 """
 
 from copy import deepcopy
@@ -14,9 +17,15 @@ from sentinel_nhi.engine import S3_RESOURCE, wildcard
 from sentinel_nhi.effective_permissions import catalogue
 from sentinel_nhi.lifecycle import MINIMUM_DAYS, successful_use
 
-RULE_VERSION = "br-07-draft-v4"
-MAPPING_VERSION = "catalogue-and-exact-data-v2"
-S3_ACTIONS = {name: f"s3:{name.lower()}" for name in ("GetObject", "PutObject", "DeleteObject")}
+RULE_VERSION = "br-07-draft-v5"
+MAPPING_VERSION = "catalogue-and-exact-data-v3"
+# Object-level actions only, exact object resource. Tagging operations
+# are S3 data events; if an event ever arrives under another category,
+# observed_pairs marks the action unresolved and removal is blocked --
+# the gate fails closed, never subtracts on mismatched evidence.
+S3_ACTIONS = {name: f"s3:{name.lower()}" for name in
+              ("GetObject", "PutObject", "DeleteObject",
+               "GetObjectTagging", "PutObjectTagging", "DeleteObjectTagging")}
 DYNAMODB_ACTIONS = {name: f"dynamodb:{name.lower()}" for name in
                     ("GetItem", "PutItem", "UpdateItem", "DeleteItem", "Query", "Scan")}
 SQS_ACTIONS = {name: f"sqs:{name.lower()}" for name in

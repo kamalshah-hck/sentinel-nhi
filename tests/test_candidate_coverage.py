@@ -1,4 +1,5 @@
-"""Candidate-policy coverage widening: SQS/SNS/Lambda/KMS/SecretsManager.
+"""Candidate-policy coverage widening: SQS/SNS/Lambda/KMS/SecretsManager,
+DynamoDB tables and S3 object tagging.
 
 Subtractive guarantee: a grant is removed only for an exact resource with
 verified coverage and no observed use; observed grants are kept; nothing
@@ -82,6 +83,91 @@ def test_no_coverage_no_removal(service, kept, api, removed, resource):
                                                         f"{ACCT}:unrelated"}))
     result = draft_candidate(baseline, [], cov, 90, set())
     assert result["status"] == "Ineligible"  # nothing removable without coverage
+
+
+TABLE = f"arn:aws:dynamodb:ap-southeast-2:{ACCT}:table/demo-orders"
+OBJECT = "arn:aws:s3:::demo-bucket/probe.txt"
+DYNAMODB_APIS = ["GetItem", "PutItem", "UpdateItem", "DeleteItem", "Query", "Scan"]
+S3_APIS = ["GetObject", "PutObject", "DeleteObject",
+           "GetObjectTagging", "PutObjectTagging", "DeleteObjectTagging"]
+
+
+def data_event(service, api, resource):
+    return {"origin": "s3_trail" if service == "s3" else "event_history",
+            "service": f"{service}.amazonaws.com", "event_category": "Data",
+            "api": api, "outcome": "no_error_reported",
+            "event_time": (END - timedelta(days=1)).isoformat(),
+            "resources": [resource]}
+
+
+def grants_of(policy_doc):
+    return {(a, r) for st in policy_doc["Statement"]
+            for a in ([st["Action"]] if isinstance(st["Action"], str) else st["Action"])
+            for r in ([st["Resource"]] if isinstance(st["Resource"], str)
+                      else st["Resource"])}
+
+
+@pytest.mark.parametrize("api", DYNAMODB_APIS)
+def test_dynamodb_unobserved_removed_observed_kept(api):
+    kept = f"dynamodb:{api}"
+    removed = "dynamodb:GetItem" if api != "GetItem" else "dynamodb:PutItem"
+    baseline = policy([kept, removed], TABLE)
+    cov = ObservationCoverage(START, END, True, True, True, True,
+                              data_tables=frozenset({TABLE}))
+    result = draft_candidate(baseline, [data_event("dynamodb", api, TABLE)],
+                             cov, 90, set())
+    assert result["status"] == "Unverified"
+    assert {(r["action"], r["resource"]) for r in result["removed"]} == {(removed, TABLE)}
+    assert grants_of(result["policy"]) == {(kept, TABLE)} <= grants_of(baseline)
+
+
+@pytest.mark.parametrize("api", DYNAMODB_APIS)
+def test_dynamodb_no_table_coverage_no_removal(api):
+    baseline = policy([f"dynamodb:{api}", "dynamodb:Scan"], TABLE)
+    cov = ObservationCoverage(
+        START, END, True, True, True, True,
+        data_tables=frozenset({f"arn:aws:dynamodb:ap-southeast-2:{ACCT}:table/other"}))
+    assert draft_candidate(baseline, [], cov, 90, set())["status"] == "Ineligible"
+
+
+def test_dynamodb_index_and_wildcard_resources_never_removed():
+    cov = ObservationCoverage(START, END, True, True, True, True,
+                              data_tables=frozenset({TABLE}))
+    for resource in (TABLE + "/index/by-date",
+                     f"arn:aws:dynamodb:ap-southeast-2:{ACCT}:table/*"):
+        baseline = policy(["dynamodb:GetItem", "dynamodb:PutItem"], resource)
+        assert draft_candidate(baseline, [], cov, 90, set())["status"] == "Ineligible"
+
+
+@pytest.mark.parametrize("api", S3_APIS)
+def test_s3_unobserved_removed_observed_kept(api):
+    kept = f"s3:{api}"
+    removed = "s3:GetObject" if api != "GetObject" else "s3:DeleteObjectTagging"
+    baseline = policy([kept, removed], OBJECT)
+    cov = ObservationCoverage(START, END, True, True, True, True,
+                              data_buckets=frozenset({"demo-bucket"}))
+    result = draft_candidate(baseline, [data_event("s3", api, OBJECT)], cov, 90, set())
+    assert result["status"] == "Unverified"
+    assert {(r["action"], r["resource"]) for r in result["removed"]} == {(removed, OBJECT)}
+    assert grants_of(result["policy"]) == {(kept, OBJECT)} <= grants_of(baseline)
+
+
+@pytest.mark.parametrize("api", S3_APIS)
+def test_s3_no_bucket_coverage_no_removal(api):
+    baseline = policy([f"s3:{api}", "s3:GetObject"], OBJECT)
+    cov = ObservationCoverage(START, END, True, True, True, True,
+                              data_buckets=frozenset({"other-bucket"}))
+    assert draft_candidate(baseline, [], cov, 90, set())["status"] == "Ineligible"
+
+
+def test_s3_bucket_level_and_wildcard_never_removed():
+    """ListBucket (bucket ARN) stays unsupported; wildcard objects too."""
+    cov = ObservationCoverage(START, END, True, True, True, True,
+                              data_buckets=frozenset({"demo-bucket"}))
+    for action, resource in (("s3:ListBucket", "arn:aws:s3:::demo-bucket"),
+                             ("s3:GetObjectTagging", "arn:aws:s3:::demo-bucket/*")):
+        baseline = policy([action, "s3:GetObject"], resource)
+        assert draft_candidate(baseline, [], cov, 90, set())["status"] == "Ineligible"
 
 
 def test_wildcard_resource_never_removed():

@@ -1,14 +1,18 @@
-"""Live candidate replay for the widened families (SQS/SNS/KMS/Secrets/Lambda).
+"""Live candidate replay for the widened families.
 
-Mirrors ``check_candidate_lab`` (S3, 20 pairs): for each family a seeded
-observation produces a real ``draft_candidate`` draft, then disposable
-baseline/candidate shadow Lambdas replay kept and removed operations.
-A pair passes only when baseline succeeds at both, candidate succeeds at
-the kept operation and is denied the removed one.
+Families: SQS, SNS, KMS, SecretsManager, Lambda, DynamoDB and S3 object
+tagging. Mirrors ``check_candidate_lab`` (S3, 20 pairs): for each family
+a seeded observation produces a real ``draft_candidate`` draft, then
+disposable baseline/candidate shadow Lambdas replay kept and removed
+operations. A pair passes only when baseline succeeds at both,
+candidate succeeds at the kept operation and is denied the removed one.
 
 Families whose catalog has one action (SNS Publish, SecretsManager
 GetSecretValue, Lambda InvokeFunction) replay kept-vs-removed *resources*;
-SQS and KMS replay kept-vs-removed *actions* on one resource.
+SQS, KMS, DynamoDB and S3 tagging replay kept-vs-removed *actions* on
+one resource. DynamoDB/S3 seed through the data-event coverage gate
+(``data_tables`` / ``data_buckets``), the others through exact-ARN
+``data_resources`` coverage.
 
 Cleanup is registered before each resource is used and always runs.
 KMS keys cannot be deleted immediately: cleanup deletes the alias,
@@ -38,7 +42,7 @@ from sentinel_nhi.lab import add_confirmation_argument, require_live_confirmatio
 from sentinel_nhi.lab.check_shared_lambda_role import save_json
 from sentinel_nhi.lab.seed_lab import REGION, project
 from sentinel_nhi.lab.seed_lambda_probe import RUNTIME, lab_session, package_handler
-from sentinel_nhi.recommendation import ObservationCoverage, draft_candidate
+from sentinel_nhi.recommendation import ObservationCoverage, draft_candidate, exact_object
 
 REPORT = SNAPSHOT.with_name("candidate-families-validation.json")
 TAGS = {"Project": "Sentinel-NHI", "SentinelNHILab": "candidate-families-v1"}
@@ -57,6 +61,10 @@ FAMILIES = {
                        "secretsmanager:getsecretvalue", "secretsmanager:getsecretvalue"),
     "lambda": ("lambda", "InvokeFunction", "InvokeFunction",
                "lambda:invokefunction", "lambda:invokefunction"),
+    "dynamodb": ("dynamodb", "GetItem", "PutItem",
+                 "dynamodb:getitem", "dynamodb:putitem"),
+    "s3": ("s3", "GetObjectTagging", "PutObjectTagging",
+           "s3:getobjecttagging", "s3:putobjecttagging"),
 }
 
 
@@ -106,15 +114,33 @@ def seed_family_draft(family, kept_arn, removed_arn):
     """Real draft_candidate path: observed kept grant, unobserved removed."""
     service, kept_api, _removed_api, kept_action, removed_action = FAMILIES[family]
     end = datetime.now(timezone.utc)
-    coverage = ObservationCoverage(
-        end - timedelta(days=90), end, True, True, True, True,
-        data_resources=frozenset({kept_arn, removed_arn}))
+    start = end - timedelta(days=90)
+    if family == "dynamodb":
+        # Data-event family: coverage is the exact table ARN.
+        coverage = ObservationCoverage(
+            start, end, True, True, True, True,
+            data_tables=frozenset({kept_arn, removed_arn}))
+        origin, category = "event_history", "Data"
+    elif family == "s3":
+        # Data-event family: coverage is the bucket of the exact object.
+        bucket = exact_object(kept_arn)
+        if bucket is None or exact_object(removed_arn) != bucket:
+            raise RuntimeError(f"s3: kept/removed must be exact objects in one bucket, "
+                               f"got {kept_arn!r} / {removed_arn!r}")
+        coverage = ObservationCoverage(
+            start, end, True, True, True, True, data_buckets=frozenset({bucket}))
+        origin, category = "s3_trail", "Data"
+    else:
+        coverage = ObservationCoverage(
+            start, end, True, True, True, True,
+            data_resources=frozenset({kept_arn, removed_arn}))
+        origin, category = "event_history", "Management"
     grants = [(kept_action, kept_arn), (removed_action, removed_arn)]
     baseline = {"Version": "2012-10-17", "Statement": [
         {"Effect": "Allow", "Action": action, "Resource": resource}
         for action, resource in dict.fromkeys(grants)]}
-    seeded = {"origin": "event_history", "service": f"{service}.amazonaws.com",
-              "event_category": "Management", "outcome": "no_error_reported",
+    seeded = {"origin": origin, "service": f"{service}.amazonaws.com",
+              "event_category": category, "outcome": "no_error_reported",
               "event_time": end.isoformat(), "api": kept_api, "resources": [kept_arn]}
     draft = draft_candidate(baseline, [seeded], coverage, 90, set())
     if draft["status"] != "Unverified":
@@ -217,8 +243,43 @@ def _setup_lambda(session, config, cleanup, run, lab_role_arn):
     return arns[0], arns[1], arns[0], arns[1], ""
 
 
+def _setup_dynamodb(session, config, cleanup, run):
+    dynamodb = session.client("dynamodb", config=config)
+    name = f"sentinelnhi-replay-ddb-{run}"
+    table = dynamodb.create_table(
+        TableName=name, BillingMode="PAY_PER_REQUEST",
+        AttributeDefinitions=[{"AttributeName": "pk", "AttributeType": "S"}],
+        KeySchema=[{"AttributeName": "pk", "KeyType": "HASH"}],
+        Tags=_tag_list())["TableDescription"]
+    cleanup.callback("dynamodb:delete_table", dynamodb.delete_table, TableName=name)
+    dynamodb.get_waiter("table_exists").wait(
+        TableName=name, WaiterConfig={"Delay": 2, "MaxAttempts": 30})
+    dynamodb.put_item(TableName=name, Item={"pk": {"S": "probe"}})
+    arn = table["TableArn"]
+    return arn, arn, name, name, ""
+
+
+def _setup_s3(session, config, cleanup, run):
+    s3 = session.client("s3", config=config)
+    region = getattr(session, "region_name", None) or REGION
+    bucket = f"sentinelnhi-replay-s3-{run}"
+    key = "replay-probe.txt"
+    create = {"Bucket": bucket}
+    if region != "us-east-1":
+        create["CreateBucketConfiguration"] = {"LocationConstraint": region}
+    s3.create_bucket(**create)
+    cleanup.callback("s3:delete_bucket", s3.delete_bucket, Bucket=bucket)
+    s3.put_bucket_tagging(Bucket=bucket, Tagging={"TagSet": _tag_list()})
+    s3.put_object(Bucket=bucket, Key=key, Body=b"sentinel-nhi replay probe")
+    cleanup.callback("s3:delete_object", s3.delete_object, Bucket=bucket, Key=key)
+    arn = f"arn:aws:s3:::{bucket}/{key}"
+    target = f"{bucket}/{key}"
+    return arn, arn, target, target, ""
+
+
 SETUP = {"sqs": _setup_sqs, "sns": _setup_sns, "kms": _setup_kms,
-         "secretsmanager": _setup_secretsmanager}
+         "secretsmanager": _setup_secretsmanager,
+         "dynamodb": _setup_dynamodb, "s3": _setup_s3}
 
 
 def _shadow_code():
@@ -365,8 +426,9 @@ def main(argv=None):
         "evidence_kind": "seeded_observation_live_shadow_replay_families",
         "scope": ("Seeded observation history; disposable shadow workloads per family. "
                   "SNS/Secrets/Lambda replay kept-vs-removed resources (single-action "
-                  "catalog); SQS/KMS replay kept-vs-removed actions. KMS key cleanup "
-                  "is disable + 7-day scheduled deletion, not immediate deletion."),
+                  "catalog); SQS/KMS/DynamoDB/S3-tagging replay kept-vs-removed actions "
+                  "on one exact resource. KMS key cleanup is disable + 7-day scheduled "
+                  "deletion, not immediate deletion."),
         "engine_version": ENGINE_VERSION, "pairs_per_family": args.pairs,
         "families": [], "started_at": datetime.now(timezone.utc).isoformat(),
     }

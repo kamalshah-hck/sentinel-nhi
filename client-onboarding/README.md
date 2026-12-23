@@ -86,5 +86,5 @@ account. Review the plan output in your own account before applying.
 - [ ] External ID generation process (unique per client, ≥16 chars, stored
       in a secrets manager — never reused across clients)
 - [ ] Report delivery channel and data-retention/deletion commitment
-- [ ] Audit price/scope confirmation for this client ($299 launch → $599;
-      monthly re-scan $99–$149)
+- [ ] Audit scope confirmation for this client (agreed in writing
+      before access is granted)

@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from sentinel_nhi import baseline, findings, paths, reports
+from sentinel_nhi import __version__, baseline, findings, http_security, paths, reports
 from sentinel_nhi.dashboard_api import analyst_mutation, guard, read_inventory, require, router
 from sentinel_nhi.directory import baseline_evidence, directory_rows, identity_evidence, risk_baseline_checks, scan_age
 
@@ -55,7 +55,7 @@ app = FastAPI(
     title="Sentinel-NHI",
     summary="Read-only NHI permission-drift analysis and least-privilege governance for AWS",
     description=API_DESCRIPTION,
-    version="0.1.0",
+    version=__version__,
     contact={"name": "Sentinel-NHI maintainers"},
     license_info={"name": "All rights reserved — see LICENSE"},
     docs_url=None, redoc_url=None, openapi_url=None,
@@ -63,6 +63,9 @@ app = FastAPI(
 app.include_router(router)
 app.middleware("http")(guard)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=paths.allowed_hosts())
+# Outermost user middleware: security headers even on TrustedHost
+# rejections, plus the request-body cap (see http_security).
+app.add_middleware(http_security.HttpHardeningMiddleware)
 
 
 def workspace_page(request: Request):

@@ -2,6 +2,9 @@
 
 [![CI](https://github.com/kamalshah-hck/sentinel-nhi/actions/workflows/ci.yml/badge.svg)](https://github.com/kamalshah-hck/sentinel-nhi/actions/workflows/ci.yml)
 
+Version 0.2.0 (prepared 2026-12-23, not yet tagged or released —
+see [CHANGELOG.md](CHANGELOG.md)).
+
 Effective permission drift analysis and least-privilege governance for
 non-human identities (NHIs) in AWS: Lambda/ECS/EC2 execution roles,
 legacy IAM access-key users, and OIDC-federated roles.
@@ -20,8 +23,8 @@ not remediate or change monitored permissions.
 > original ≈71% estimate; twelve requirements remain capped at 0.75
 > because their acceptance gates are unmet, and the anomaly module
 > is experimental); the stable demonstration scope is ≈30% (a
-> selected subset, not the total). Local test suite: 381/381 pytest
-> (no AWS calls). Findings carry a triage workflow (status, owner,
+> selected subset, not the total). Local test suite: 492/492 pytest at the
+> 2026-12-23 sprint-8 audit (no AWS calls; recount at release). Findings carry a triage workflow (status, owner,
 > due date, severity-based SLA with overdue tracking) surfaced in the
 > UI, API and report bundle; the dashboard API is rate-limited with
 > security headers on every response and a masked audit-log CSV
@@ -410,7 +413,7 @@ experimental and gated off by default, so it is not in the main flow.
 | M2 Activity | CloudTrail normalization, attribution, S3 trail + event-history import, per-identity activity-coverage windows | Live-verified in lab account (history import 50/50 accepted; shared-role CloudTrail match 2/2); coverage writer locally tested, live accumulation not yet run |
 | M3 Effective permissions | Local policy evaluation engine (identity + boundary + bucket/resource policy) | Locally verified |
 | M4 Drift & baselines | Approved baselines, semantic drift comparison, review workflow | Locally verified + live drift demo (added `s3:PutObject` detected `access_added`, reverted clean) |
-| M5 Bindings & lifecycle | Workload bindings, binding history, lifecycle classification | Live-verified bindings in lab account (shared role: 3 bindings before, 2 after cleanup; 2026-12-23 fixtures: ECS task-definition 1, EC2 instance-profile 2, Scheduler schedule 1 DISABLED, cleanup verified absent); definitive Orphan now gated on persisted complete activity coverage (locally tested; a fresh scan stays provisional until coverage accumulates) |
+| M5 Bindings & lifecycle | Workload bindings, binding history, lifecycle classification | Live-verified bindings in lab account (shared role: 3 bindings before, 2 after cleanup; 2026-12-23 fixtures, all cleanup absent-verified: ECS task-definition 1, EC2 instance-profile 2, Scheduler schedule 1 DISABLED, EventBridge rule+target role bindings, ECS service→task-definition→task-role (desiredCount=0), ECS running-task 5 bindings, EC2 instance-to-profile association); definitive Orphan now gated on persisted complete activity coverage (locally tested; a fresh scan stays provisional until coverage accumulates) |
 | M6 Candidate policies | Subtractive least-privilege drafts gated on observation coverage (S3, DynamoDB, SQS, SNS, Lambda invoke, KMS, Secrets Manager read; exact resources only) | Replay live-verified: S3 20/20 pairs + SQS/SNS/Secrets/Lambda/KMS 25/25 pairs across two runs on shadow workloads (KMS key PendingDeletion 7-day after cleanup); drafts still human-reviewed |
 | M7 Risk scoring | Six-factor model, exact bounds, bounds-first band presentation | Implemented (br-09-v3); FR-20 target met on original cohort (0% worst), 12.5% worst on wider 64-profile cohort, bounds-first presentation retained |
 | M8 Anomaly | Experimental anomaly evaluation, gated off by default | Experimental |
@@ -711,7 +714,7 @@ builder; Hassan contributed to the report.
 
 Sentinel-NHI is also the engine behind a done-for-you NHI/IAM drift
 audit for small AWS teams: a fixed-scope, read-only assessment
-($299 launch, then $599) with an evidence-backed findings report and
+with an evidence-backed findings report and
 least-privilege recommendations, plus optional monthly re-scans.
 Client access uses a cross-account read-only IAM role with an
 External ID — see [`client-onboarding/`](client-onboarding/). A

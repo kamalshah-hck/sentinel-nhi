@@ -92,23 +92,107 @@ CONTENT_SECURITY_POLICY = "; ".join((
 ))
 
 
+SECURITY_HEADERS = (
+    ("Cache-Control", "no-store"),
+    ("Content-Security-Policy", CONTENT_SECURITY_POLICY),
+    ("X-Content-Type-Options", "nosniff"),
+    ("X-Frame-Options", "DENY"),
+    ("Referrer-Policy", "no-referrer"),
+    ("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()"),
+    ("Cross-Origin-Opener-Policy", "same-origin"),
+    ("Cross-Origin-Resource-Policy", "same-origin"),
+)
+# Only meaningful (and only honoured) over TLS; sending it on the
+# plain-HTTP localhost dashboard would be ignored noise.
+HSTS_HEADER = ("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+
+# Largest legitimate dashboard payloads (20 supplied policies, 100
+# comparison probes) are far below this; the cap stops an
+# unauthenticated caller making the login endpoint buffer an
+# unbounded JSON body before validation can reject it.
+MAX_BODY_BYTES = 1024 * 1024
+
+
 def apply_security_headers(response, *, https=False):
     """Set the dashboard security headers on any response."""
-    headers = response.headers
-    headers["Cache-Control"] = "no-store"
-    headers["Content-Security-Policy"] = CONTENT_SECURITY_POLICY
-    headers["X-Content-Type-Options"] = "nosniff"
-    headers["X-Frame-Options"] = "DENY"
-    headers["Referrer-Policy"] = "no-referrer"
-    headers["Permissions-Policy"] = (
-        "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
-    headers["Cross-Origin-Opener-Policy"] = "same-origin"
-    headers["Cross-Origin-Resource-Policy"] = "same-origin"
+    for name, value in SECURITY_HEADERS:
+        response.headers[name] = value
     if https:
-        # Only meaningful (and only honoured) over TLS; sending it on
-        # the plain-HTTP localhost dashboard would be ignored noise.
-        headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+        response.headers[HSTS_HEADER[0]] = HSTS_HEADER[1]
     return response
+
+
+class HttpHardeningMiddleware:
+    """Outermost ASGI layer: headers on *every* response, body cap.
+
+    The auth guard decorates the responses it sees, but responses
+    produced outside it (TrustedHost's 400 for a foreign Host header)
+    bypassed the security headers entirely. This wrapper injects any
+    missing header at response start, so no error path ships without
+    them. It also buffers mutation bodies up to ``MAX_BODY_BYTES``
+    (chunked bodies included) and refuses larger ones with 413
+    before routing, auth or JSON parsing allocate for them.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        https = scope.get("scheme") == "https"
+        if scope.get("method") in {"POST", "PUT", "PATCH", "DELETE"}:
+            body = b""
+            while True:
+                message = await receive()
+                if message["type"] == "http.disconnect":
+                    return
+                if message["type"] != "http.request":
+                    continue
+                body += message.get("body", b"")
+                if len(body) > MAX_BODY_BYTES:
+                    await self._too_large(send, https)
+                    return
+                if not message.get("more_body"):
+                    break
+            replayed = False
+
+            async def replay():
+                nonlocal replayed
+                if not replayed:
+                    replayed = True
+                    return {"type": "http.request", "body": body, "more_body": False}
+                return await receive()
+
+            receive = replay
+
+        async def send_with_headers(message):
+            if message["type"] == "http.response.start":
+                present = {name.lower() for name, _ in message.get("headers", [])}
+                extra = [(name.encode("latin-1"), value.encode("latin-1"))
+                         for name, value in SECURITY_HEADERS
+                         if name.lower().encode("latin-1") not in present]
+                if https and HSTS_HEADER[0].lower().encode("latin-1") not in present:
+                    extra.append((HSTS_HEADER[0].encode("latin-1"),
+                                  HSTS_HEADER[1].encode("latin-1")))
+                message = {**message, "headers": [*message.get("headers", []), *extra]}
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
+
+    @staticmethod
+    async def _too_large(send, https):
+        body = b'{"detail": "Request body too large."}'
+        headers = [(b"content-type", b"application/json"),
+                   (b"content-length", str(len(body)).encode("latin-1"))]
+        headers += [(name.encode("latin-1"), value.encode("latin-1"))
+                    for name, value in SECURITY_HEADERS]
+        if https:
+            headers.append((HSTS_HEADER[0].encode("latin-1"),
+                            HSTS_HEADER[1].encode("latin-1")))
+        await send({"type": "http.response.start", "status": 413, "headers": headers})
+        await send({"type": "http.response.body", "body": body})
 
 
 # --- Audit export masking -------------------------------------------------

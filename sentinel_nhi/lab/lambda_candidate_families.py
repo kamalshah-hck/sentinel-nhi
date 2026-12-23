@@ -41,6 +41,23 @@ def _run(family, case, target):
                 CiphertextBlob=base64.b64decode(os.environ["CIPHERTEXT_B64"]))
     elif family == "secretsmanager":
         _client("secretsmanager").get_secret_value(SecretId=target)
+    elif family == "dynamodb":
+        if case == "kept":
+            _client("dynamodb").get_item(
+                TableName=target, Key={"pk": {"S": "probe"}})
+        else:
+            _client("dynamodb").put_item(
+                TableName=target,
+                Item={"pk": {"S": "probe"}, "marker": {"S": "replay"}})
+    elif family == "s3":
+        bucket, key = target.split("/", 1)
+        if case == "kept":
+            _client("s3").get_object_tagging(Bucket=bucket, Key=key)
+        else:
+            _client("s3").put_object_tagging(
+                Bucket=bucket, Key=key,
+                Tagging={"TagSet": [{"Key": "SentinelNHILab",
+                                     "Value": "candidate-families-v1"}]})
     elif family == "lambda":
         response = _client("lambda").invoke(FunctionName=target, InvocationType="RequestResponse",
                                             Payload=b"{}")
