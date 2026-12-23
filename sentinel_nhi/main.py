@@ -20,7 +20,8 @@ from sentinel_nhi.directory import baseline_evidence, directory_rows, identity_e
 from sentinel_nhi.activity import DATABASE as ACTIVITY_DB, aws_session, summary as activity_summary
 from sentinel_nhi.anomaly import live_eligibility
 from sentinel_nhi.anomaly_eval import LIVE_REPORT_NAME as ANOMALY_LIVE_REPORT, REPORT_NAME as ANOMALY_LAB_REPORT, read_scoped_live_report
-from sentinel_nhi.candidate_validation import LAB_REPORT_NAME, check_live_candidate, export_candidate, validation_status
+from sentinel_nhi.candidate_validation import (LAB_REPORT_NAME, VALIDATION_STORE_NAME,
+    check_live_candidate, export_candidate, save_validation_result, validation_status)
 from sentinel_nhi.discovery import SNAPSHOT
 from sentinel_nhi.engine import evaluate
 from sentinel_nhi.drift import compare
@@ -133,8 +134,19 @@ def validate_live_recommendation(payload: LiveCandidateRequest, request: Request
                                       session.client("accessanalyzer", config=sdk))
     except (ClientError, BotoCoreError, ValueError) as exc:
         raise HTTPException(503, "AWS candidate validation is unavailable with the current session.") from exc
+    try:
+        # Persist per exact identity so report exports surface this
+        # result instead of Unverified (policy-hash matched there).
+        save_validation_result(
+            SNAPSHOT.with_name(VALIDATION_STORE_NAME),
+            identity_arn=payload.identity_arn,
+            project_id=settings.project_id, region=settings.region,
+            report=report)
+    except OSError as exc:
+        raise HTTPException(
+            503, "Candidate validation ran but the result could not be saved.") from exc
     return {"status": validation_status(report), "policy_sha256": report["policy_sha256"],
-            "checks": report["checks"], "replay": "pending"}
+            "checks": report["checks"], "replay": "pending", "saved": True}
 
 
 @app.get("/risk-lab")

@@ -77,10 +77,12 @@ def test_compose_app_loopback_port_and_healthcheck():
 def test_compose_scheduler_requires_project_id_and_ambient_profile():
     scheduler = COMPOSE["services"]["scheduler"]
     assert scheduler["profiles"] == ["live"]
-    # Required, no default: compose fails fast without an explicit
-    # expected account, so the scheduler can never scan the wrong one.
-    assert scheduler["environment"]["SENTINEL_NHI_PROJECT_ID"].startswith(
-        "${SENTINEL_NHI_PROJECT_ID:?")
+    # Passed through with an empty default so app-only compose runs
+    # stay zero-config (podman-compose interpolates profiled-out
+    # services); the scheduler itself fails fast at startup when the
+    # expected account is missing/invalid (test_scheduler.py).
+    assert scheduler["environment"]["SENTINEL_NHI_PROJECT_ID"] == \
+        "${SENTINEL_NHI_PROJECT_ID:-}"
     command = scheduler["command"]
     assert command[:3] == ["python", "-m", "sentinel_nhi.scheduler"]
     assert command[command.index("--profile") + 1] == "none"

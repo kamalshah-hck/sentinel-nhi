@@ -168,3 +168,12 @@ def test_cycle_status_file_atomic_shape(tmp_path):
                 "interval_minutes", "next_due_at", "steps", "errors"):
         assert key in record
     assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_main_fails_fast_without_project_id(monkeypatch, capsys):
+    """No expected account named -> exit 2 before any cycle (compose-safe)."""
+    monkeypatch.delenv("SENTINEL_NHI_PROJECT_ID", raising=False)
+    with pytest.raises(SystemExit) as exc:
+        scheduler.main(["--once", "--profile", "none"])
+    assert exc.value.code == 2
+    assert "SENTINEL_NHI_PROJECT_ID" in capsys.readouterr().err

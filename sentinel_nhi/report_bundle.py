@@ -70,7 +70,8 @@ from pathlib import Path
 
 from sentinel_nhi import access, findings, paths, reports
 from sentinel_nhi.activity import coverage_summary
-from sentinel_nhi.candidate_validation import LAB_REPORT_NAME, validation_status
+from sentinel_nhi.candidate_validation import (LAB_REPORT_NAME, VALIDATION_STORE_NAME,
+    load_validation_store, policy_hash, validation_status)
 from sentinel_nhi.directory import directory_rows, scan_age
 from sentinel_nhi.engine import ENGINE_VERSION
 from sentinel_nhi.lifecycle import RULE_VERSION
@@ -458,6 +459,7 @@ def _candidate_summary(snapshot, rows, data_dir, activity_path):
     """
     trail_config = _scoped_json(data_dir / "trail-monitor-config.json", snapshot) or {}
     seeded = _scoped_json(data_dir / LAB_REPORT_NAME, snapshot)
+    saved_validations = load_validation_store(data_dir / VALIDATION_STORE_NAME)
     collected = datetime.fromisoformat(str(snapshot["collected_at"]))
     if collected.tzinfo is None:
         collected = collected.replace(tzinfo=timezone.utc)
@@ -490,13 +492,40 @@ def _candidate_summary(snapshot, rows, data_dir, activity_path):
         item["reasons"] = [str(reason) for reason in readiness.get("reasons") or []]
         item["status"] = str(readiness.get("status") or "Unavailable")
         item["validation_status"] = item["status"]
-        if draft and seeded is not None \
-                and seeded.get("identity_arn") == row.get("arn"):
+        if draft:
+            # Surface a saved validation only for the exact identity
+            # AND the exact draft policy (hash match): a result for a
+            # different candidate must never upgrade this draft.
             try:
-                item["validation_status"] = validation_status(seeded)
-                item["validation_source"] = f"saved {LAB_REPORT_NAME} (in scope)"
-            except (KeyError, TypeError, ValueError):
-                pass  # keep the honest Unverified draft status
+                draft_hash = policy_hash(draft.get("policy"))
+            except (TypeError, ValueError):
+                draft_hash = None
+            if draft_hash:
+                item["policy_sha256"] = draft_hash
+            saved = saved_validations.get(row.get("arn"))
+            candidates_saved = []
+            if saved is not None:
+                candidates_saved.append(
+                    (saved.get("report") or {}, saved,
+                     f"saved {VALIDATION_STORE_NAME}"))
+            if seeded is not None and seeded.get("identity_arn") == row.get("arn"):
+                candidates_saved.append(
+                    (seeded, seeded, f"saved {LAB_REPORT_NAME} (in scope)"))
+            for saved_report, record, source in candidates_saved:
+                if record.get("project_id") not in (None, snapshot["project_id"]) \
+                        or record.get("region") not in (None, snapshot["region"]):
+                    continue
+                if draft_hash is None \
+                        or saved_report.get("policy_sha256") != draft_hash:
+                    continue
+                try:
+                    item["validation_status"] = validation_status(saved_report)
+                except (KeyError, TypeError, ValueError):
+                    continue  # keep the honest Unverified draft status
+                item["validation_source"] = source
+                if record.get("validated_at"):
+                    item["validated_at"] = record["validated_at"]
+                break
         items.append(item)
     drafts = [item for item in items if item["removed"]]
     return {
@@ -688,9 +717,13 @@ def _executive_summary(origin, origin_basis, snapshot, scan, identity_counts,
     for item in drafts[:CANDIDATE_LIST_LIMIT]:
         removed = "; ".join(f"{entry['action']} on {entry['resource']}"
                             for entry in item["removed"])
+        source_note = ""
+        if item.get("validation_source"):
+            source_note = f" ({item['validation_source']}" + (
+                f", {item['validated_at']}" if item.get("validated_at") else "") + ")"
         candidate_lines.append(
             f"- {item['name']} ({item['identity']}): draft removes {removed}; "
-            f"validation status: {item['validation_status']}.")
+            f"validation status: {item['validation_status']}{source_note}.")
     if len(drafts) > CANDIDATE_LIST_LIMIT:
         candidate_lines.append(
             f"+{len(drafts) - CANDIDATE_LIST_LIMIT} more draft(s) in "

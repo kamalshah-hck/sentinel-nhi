@@ -48,8 +48,9 @@ not remediate or change monitored permissions.
 > scope is one lab account, and this is not a production or
 > auto-remediation claim. Still open, plainly: no scheduler host is
 > deployed running the ≤15-minute cycle continuously, the Docker
-> image below is built/smoke-tested only via buildah on the dev VM
-> (not yet under Docker/compose on a deployment host), webhook alert delivery
+> image below is compose-built via podman-compose on the dev VM
+> (`compose up` itself blocked there; not yet under Docker on a
+> deployment host), webhook alert delivery
 > is locally tested but not yet verified against a live receiver,
 > and participant usability testing is owed (accessibility so far
 > is a code-side pass). M7 risk
@@ -143,14 +144,15 @@ non-local deployment.
 `Dockerfile` + `docker-compose.yml` package the dashboard and the
 scheduled-refresh runner as one image (Python 3.12 slim, non-root
 user, read-only root filesystem, `/tmp` tmpfs, all capabilities
-dropped). **Honest status: the image was built and `/health`-smoke-tested on
-2026-12-23 on the development VM via buildah** (chroot isolation, vfs
-storage — Docker is not installed there, and podman overlay/crun are
-blocked in that VM; the verify build added the VM egress-proxy CA so
-pip could verify PyPI through the proxy, the only deviation). The
-packaging is also statically tested
-(`tests/test_deployment_packaging.py`). Docker/compose on a real
-deployment host are still untested, so build and smoke-test there:
+dropped). **Honest status: `compose build` was verified on 2026-12-23 via
+podman-compose on the development VM and the built image serves
+`/health`** (run via buildah chroot isolation, vfs storage — Docker
+is not installed there and normal container start is blocked in
+that VM; the verify build added the VM egress-proxy CA so pip could
+verify PyPI through the proxy, the only deviation). The packaging
+is also statically tested (`tests/test_deployment_packaging.py`).
+`compose up` with port publishing, and Docker on a real deployment
+host, are still untested, so build and smoke-test there:
 
 ```bash
 docker compose build
@@ -189,7 +191,7 @@ docker compose logs -f scheduler
 
 | Variable | Meaning | Default |
 |---|---|---|
-| `SENTINEL_NHI_PROJECT_ID` | Expected 12-digit AWS account ID. **Required, no default, for the scheduler** — Compose fails fast without it, so a scan can never silently target the wrong account. Optional for the dashboard alone (it never calls AWS; demo/local use). | — |
+| `SENTINEL_NHI_PROJECT_ID` | Expected 12-digit AWS account ID. **Required for the scheduler** — the scheduler fails fast at startup without it, so a scan can never silently target the wrong account. Optional for the dashboard alone (it never calls AWS; demo/local use). | — |
 | `SENTINEL_NHI_PROFILE` | `none` = ambient credential chain (EC2/ECS task role or assumed read-only audit role). The scheduler command also pins `--profile none`. No AWS keys belong in the compose file. | `none` |
 | `SENTINEL_NHI_REGION` | AWS region for live discovery | `ap-southeast-2` |
 | `SENTINEL_NHI_INTERVAL_MINUTES` | Scheduler cadence (FR-03/04/06 bound) | `15` |
@@ -256,10 +258,19 @@ session cookies are `Secure` only on HTTPS), set
 container port itself unpublished beyond loopback. Do not change the
 bind to `0.0.0.0` on an untrusted network.
 
-Note: if your Compose version demands `SENTINEL_NHI_PROJECT_ID` even
-for an app-only `docker compose up`, set it to your account ID — the
-dashboard does not call AWS, it only records the expected account
-for live entry points.
+App-only compose is zero-config: the scheduler's project-ID
+requirement is enforced by the scheduler at startup, not by compose
+interpolation (podman-compose interpolates profiled-out services
+and would otherwise block the dashboard). Verified 2026-12-23 with
+podman-compose on the development VM: `compose build app` succeeds
+and the built image serves `/health` (run via buildah chroot
+isolation; that VM forbids the network-namespace/keyring operations
+a normal container start needs, so `compose up`, port publishing
+and compose-reported health status could not be exercised there).
+The scheduler without `SENTINEL_NHI_PROJECT_ID` exits 2 immediately
+and scans nothing (verified in the built image). Docker itself has
+not been run — smoke-test `docker compose up` on the deployment
+host.
 
 ### Audit report bundle
 
@@ -302,9 +313,13 @@ python -m sentinel_nhi.report_bundle --output-dir ./exports --zip
 `<data-dir>/inventory.json` (stores still come from `--data-dir`),
 and `--name NAME` overrides the dated default bundle name. Candidate
 policy documents are deliberately not in the bundle; only a read-only
-summary (drafts, removed actions, validation status — `Unverified`
-unless a saved in-scope validation report records a stronger status)
-appears in the executive summary and manifest. Drafts stay
+summary (drafts, removed actions, validation status) appears in
+the executive summary and manifest. Dashboard candidate validation
+results are persisted per identity (`candidate-validations.json`);
+the summary surfaces a saved status instead of `Unverified` only
+when it matches the exact identity, the exact draft policy hash,
+and the snapshot project/Region — a validation for a different
+candidate never upgrades a draft. Drafts stay
 human-reviewed and are exported per identity from the dashboard.
 
 ## Accessibility (NFR-USE, code-side pass)
@@ -486,9 +501,13 @@ sources in our own lab account (ap-southeast-2) — ECS task-definition
 binding (1 seen), EC2 instance-profile bindings (2 seen) and an
 EventBridge Scheduler schedule binding (1 seen, schedule DISABLED) —
 with harness cleanup complete and fixtures verified absent
-afterwards (exit 0). The remaining binding paths (ECS
-services/running tasks, EC2 instance-to-profile association,
-EventBridge rules/targets) and the multi-region merge above are
+afterwards (exit 0). A guarded EventBridge rules/targets fixture
+harness (`sentinel_nhi.lab.check_eventbridge_rules_lab`: DISABLED
+rule + target, both role bindings, cleanup-by-design) is shipped
+and fake-tested; its live run is pending. The remaining binding
+paths (ECS services/running tasks, EC2 instance-to-profile
+association, EventBridge rules/targets live) and the multi-region
+merge above are
 covered by fake-client tests
 (`tests/test_binding_coverage_multiregion.py`) and have not yet
 been live-verified against AWS; multi-region live behaviour is
@@ -541,7 +560,26 @@ the loop gracefully after the current cycle. Exit codes: 0 complete,
 export SENTINEL_NHI_PROJECT_ID=<12-digit account id>
 .venv/bin/python -m sentinel_nhi.scheduler --profile none            # loop, every 15 min
 .venv/bin/python -m sentinel_nhi.scheduler --once --profile none     # single cycle
+# multi-region cycle (IAM once globally, regional bindings merged):
+.venv/bin/python -m sentinel_nhi.scheduler --once --profile none --regions ap-southeast-2,eu-west-1
+# cross-account audit role, assumed by the tool itself; the External ID
+# is read only from the environment and is never printed/logged/stored:
+SENTINEL_NHI_EXTERNAL_ID=<from secrets manager> \
+  .venv/bin/python -m sentinel_nhi.scheduler --once --profile none \
+  --assume-role-arn arn:aws:iam::<client-account-id>:role/SentinelNHI-Audit-ReadOnly
 ```
+
+`--regions` and `--assume-role-arn` are also accepted by
+`sentinel_nhi.discovery`, and `--assume-role-arn` by
+`sentinel_nhi.activity import-history`/`import-s3`, so a one-off
+cross-account scan needs no AWS CLI profile that assumes the role
+externally. The role is assumed once per process (1-hour session,
+temporary credentials in memory only); the STS expected-account gate
+still verifies the assumed credentials are the intended account
+before anything is collected. The status file records the regions
+and the role ARN with the account masked (`****last4`) — never the
+External ID. Fake-tested locally; a live cross-account cycle against
+a real client account has not been run yet.
 
 The runner needs a host that stays up; it is not serverless-deployed by
 itself. Options:
@@ -596,6 +634,15 @@ crashes it. Inspect or flush manually:
 # A real test POST requires both flags, explicitly:
 .venv/bin/python -m sentinel_nhi.webhooks test --url https://hooks.example.com/sentinel --send
 ```
+
+Delivery is verified end-to-end over a real TLS socket against a
+local receiver fixture (`tests/test_webhook_transport_integration.py`:
+signed masked payload, HTTP 500 → backoff → byte-identical retry →
+200). Honest limit: that fixture uses a self-signed certificate on
+127.0.0.1, which the production SSRF guard and certificate
+verification reject by design, so the test injects a test-only
+transport and separately pins the production guard's behaviour.
+Delivery to a real external endpoint is still unverified.
 
 ## Lab harnesses (`sentinel_nhi/lab/`)
 

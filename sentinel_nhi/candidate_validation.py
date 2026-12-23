@@ -8,6 +8,9 @@ import json
 from zipfile import ZIP_DEFLATED, ZipFile
 
 LAB_REPORT_NAME = "seeded-candidate-validation.json"
+# Per-identity saved live-validation results (dashboard validate
+# endpoint writes, report bundle reads). Keyed by exact identity ARN.
+VALIDATION_STORE_NAME = "candidate-validations.json"
 REQUIRED_REPLAYS = 20
 VALIDATION_GATES = ("syntax", "aws_validation", "simulation")
 
@@ -158,3 +161,53 @@ def export_candidate(report, *, analyst, diagnostic=False):
         archive.writestr("candidate-policy.json", json.dumps(policy, indent=2, allow_nan=False))
         archive.writestr("evidence-manifest.json", json.dumps(manifest, indent=2, allow_nan=False))
     return f"sentinel-nhi-{status.lower()}-candidate.zip", output.getvalue()
+
+
+def load_validation_store(path):
+    """Saved validation records keyed by identity ARN ({} if absent/bad)."""
+    from pathlib import Path
+    path = Path(path)
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+    records = data.get("validations") if isinstance(data, dict) else None
+    if not isinstance(records, dict):
+        return {}
+    return {arn: record for arn, record in records.items()
+            if isinstance(arn, str) and isinstance(record, dict)}
+
+
+def save_validation_result(path, *, identity_arn, project_id, region, report,
+                           now=None):
+    """Persist one live validation result for an exact identity.
+
+    Stores the full validation report (draft + gate checks) plus
+    scope/timestamp/status, atomically, so the report bundle can
+    surface the real status instead of ``Unverified`` when -- and
+    only when -- the saved policy hash matches the draft being
+    summarised. Returns the stored record.
+    """
+    from pathlib import Path
+    path = Path(path)
+    record = {
+        "identity_arn": identity_arn,
+        "project_id": project_id,
+        "region": region,
+        "validated_at": (now or datetime.now(timezone.utc)).isoformat()
+        if not isinstance(now, str) else now,
+        "status": validation_status(report),
+        "policy_sha256": report.get("policy_sha256"),
+        "report": report,
+    }
+    records = load_validation_store(path)
+    records[identity_arn] = record
+    payload = {"schema_version": 1, "validations": records}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(payload, indent=2, default=str),
+                         encoding="utf-8")
+    temporary.replace(path)
+    return record

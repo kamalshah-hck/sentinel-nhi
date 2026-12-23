@@ -33,6 +33,7 @@ LAB_MODULES = {
     "check_legacy_lab": (True, "Temporary IAM user + access key + inline policy T4 fixture; creates/deletes."),
     "check_binding_fixtures_lab": (True, "Temporary ECS definition/EC2 profile/Scheduler binding fixtures; creates/deletes."),
     "check_schedule_lab": (True, "Temporary disabled EventBridge rule; creates/deletes."),
+    "check_eventbridge_rules_lab": (True, "Temporary DISABLED EventBridge rule+target role-binding fixtures; creates/deletes."),
     "check_shared_lambda_role": (True, "Shared-role Lambda fixtures; creates/invokes/deletes."),
     "verify_lab_events": (False, "Read CloudTrail history for compute-lab evidence."),
     "verify_trail_lab": (True, "Invoke probe and check S3-delivered CloudTrail proof."),

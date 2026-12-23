@@ -1,4 +1,9 @@
-"""Auth regression tests: SRS idle expiry and 5-failure login restriction."""
+"""Auth regression tests: SRS idle expiry and login restriction.
+
+SRS 5.4 exact wording: "five failed logins within 15 minutes shall
+trigger at least a 15-minute temporary restriction" (and sessions
+expire after at most 30 minutes of inactivity).
+"""
 
 import sqlite3
 import time
@@ -36,8 +41,13 @@ def test_lockout_after_five_failures(db_path):
         token, error = access.login(db, "admin", PASSWORD, now, ip="10.0.0.1")
         assert token is None
         assert error.startswith("Too many")
-        # After the 5-minute window slides past, login works again.
-        token, error = access.login(db, "admin", PASSWORD, now + 301, ip="10.0.0.1")
+        assert "15 minutes" in error
+        # Restriction lasts the full 15 minutes from the fifth failure:
+        # still refused at +14:59 (the old 5-minute behaviour is gone)...
+        token, error = access.login(db, "admin", PASSWORD, now + 899, ip="10.0.0.1")
+        assert token is None and error.startswith("Too many")
+        # ...and login works again once 15 minutes have elapsed.
+        token, error = access.login(db, "admin", PASSWORD, now + 900, ip="10.0.0.1")
         assert token and error is None
 
 
@@ -119,3 +129,42 @@ def test_migration_from_pre_phase1_schema(tmp_path):
         assert now - 5 <= row[0] <= now + 3600
         # Migrated session is usable (fresh idle window from upgrade).
         assert access.authenticated(db, "old-token", now) is not None
+
+
+def test_lockout_window_is_15_minutes_not_5(db_path):
+    """Failures spread over 14 minutes still trigger the restriction."""
+    now = int(time.time())
+    with access.transaction(db_path) as db:
+        for offset in (0, 210, 420, 630):
+            fail(db, "admin", now + offset, times=1)
+        # Fifth failure at +14 min: all five are within 15 minutes.
+        fail(db, "admin", now + 840, times=1)
+        token, error = access.login(db, "admin", PASSWORD, now + 840, ip="10.0.0.1")
+        assert token is None and error.startswith("Too many")
+        # Restriction runs 15 minutes from the fifth failure.
+        token, _ = access.login(db, "admin", PASSWORD, now + 840 + 899, ip="10.0.0.1")
+        assert token is None
+        token, error = access.login(db, "admin", PASSWORD, now + 840 + 900, ip="10.0.0.1")
+        assert token and error is None
+
+
+def test_failures_spread_beyond_15_minutes_do_not_lock(db_path):
+    now = int(time.time())
+    with access.transaction(db_path) as db:
+        for offset in (0, 300, 600, 900):
+            fail(db, "admin", now + offset, times=1)
+        # Fifth failure is >15 minutes after the first: no 5-in-15 set.
+        fail(db, "admin", now + 901, times=1)
+        token, error = access.login(db, "admin", PASSWORD, now + 901, ip="10.0.0.1")
+        assert token and error is None
+
+
+def test_blocked_attempts_do_not_extend_restriction(db_path):
+    now = int(time.time())
+    with access.transaction(db_path) as db:
+        fail(db, "admin", now, times=5)
+        for offset in (300, 600, 899):
+            token, error = access.login(db, "admin", WRONG, now + offset, ip="10.0.0.1")
+            assert token is None and error.startswith("Too many")
+        token, error = access.login(db, "admin", PASSWORD, now + 900, ip="10.0.0.1")
+        assert token and error is None

@@ -31,6 +31,7 @@ argparse convention, before any cycle runs.)
 """
 
 import argparse
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import fcntl
@@ -68,10 +69,40 @@ def validate_interval(minutes):
     return minutes
 
 
+REGION_NAME = re.compile(r"[a-z]{2,}(?:-[a-z]+)+-[0-9]+")  # mirrors discovery
+
+
+def parse_regions(regions, region=None):
+    """Normalize --regions (comma string or iterable) to a list or None.
+
+    Mirrors discovery._resolve_regions validation so a bad cadence
+    config fails at startup, not mid-cycle.
+    """
+    if regions is None:
+        return None
+    raw = regions.split(",") if isinstance(regions, str) else list(regions)
+    names = []
+    for entry in raw:
+        for name in str(entry).split(","):
+            name = name.strip()
+            if name and name not in names:
+                names.append(name)
+    if not names:
+        raise ValueError("--regions must name at least one AWS Region")
+    invalid = [name for name in names if not REGION_NAME.fullmatch(name)]
+    if invalid:
+        raise ValueError(f"Invalid AWS Region name(s): {', '.join(invalid)}")
+    if region and region not in names:
+        raise ValueError("--region must be included in --regions when both are given")
+    return names
+
+
 @dataclass
 class SchedulerConfig:
     profile: str | None = None          # None/"none" handling in paths.profile
     region: str | None = None
+    regions: object = None              # comma string / iterable; normalized in post-init
+    assume_role_arn: str | None = None  # External ID: SENTINEL_NHI_EXTERNAL_ID env only
     project_id: str | None = None       # expected account; env fallback in scan
     data_dir: Path | None = None        # default: paths.data_dir() at run time
     interval_minutes: int = DEFAULT_INTERVAL_MINUTES
@@ -86,6 +117,10 @@ class SchedulerConfig:
             raise ValueError("Activity import limit must be 1-200 events.")
         if self.data_dir is not None:
             self.data_dir = Path(self.data_dir)
+        self.regions = parse_regions(self.regions, self.region)
+        if self.assume_role_arn is not None:
+            from sentinel_nhi.aws_session import validate_role_arn
+            self.assume_role_arn = validate_role_arn(self.assume_role_arn)
 
     @property
     def directory(self):
@@ -210,7 +245,9 @@ def _flush_webhooks_step(config, deps, record):
 
 
 def _error(step, exc):
-    return {"step": step, "error": type(exc).__name__, "message": str(exc)[:500]}
+    from sentinel_nhi.aws_session import redact_external_id
+    return {"step": step, "error": type(exc).__name__,
+            "message": redact_external_id(str(exc))[:500]}
 
 
 def run_cycle(config, deps=None, *, mode="once"):
@@ -231,11 +268,18 @@ def run_cycle(config, deps=None, *, mode="once"):
         "steps": {},
         "errors": [],
     }
+    if config.regions:
+        record["regions"] = list(config.regions)
+    if config.assume_role_arn:
+        from sentinel_nhi.aws_session import mask_role_arn
+        record["assume_role_arn"] = mask_role_arn(config.assume_role_arn)
     inventory_path = directory / "inventory.json"
     activity_db = directory / "activity.sqlite3"
     baseline_db = directory / "baseline-monitor.sqlite3"
     try:
         snapshot = deps.scan(profile=config.profile, region=config.region,
+                             regions=config.regions,
+                             assume_role_arn=config.assume_role_arn,
                              expected_project=config.project_id,
                              activity_path=activity_db)
         collection = snapshot.get("collection_status", "failed")
@@ -253,8 +297,11 @@ def run_cycle(config, deps=None, *, mode="once"):
         deps.save_inventory(inventory_path, snapshot)
 
         try:
+            activity_kwargs = ({"assume_role_arn": config.assume_role_arn}
+                               if config.assume_role_arn else {})
             activity = deps.import_history(config.profile, config.activity_hours,
-                                           config.activity_limit, snapshot, activity_db)
+                                           config.activity_limit, snapshot, activity_db,
+                                           **activity_kwargs)
             record["steps"]["activity"] = {
                 **{key: activity.get(key) for key in
                    ("accepted", "duplicates", "quarantined", "outside_scope", "matched_roles")},
@@ -352,6 +399,14 @@ def main(argv=None):
                              "(default: SENTINEL_NHI_PROFILE or sentinel-nhi)")
     parser.add_argument("--region", default=None,
                         help="AWS region (default: SENTINEL_NHI_REGION or ap-southeast-2)")
+    parser.add_argument("--regions", default=None,
+                        help="Comma-separated AWS regions for a multi-region cycle; "
+                             "IAM collected once globally, regional bindings merged "
+                             "(--region, if given, is the primary and must be included)")
+    parser.add_argument("--assume-role-arn", default=None,
+                        help="Cross-account read-only audit role to assume first; "
+                             "External ID comes only from SENTINEL_NHI_EXTERNAL_ID "
+                             "(env, never printed, logged or stored)")
     parser.add_argument("--project-id", default=None,
                         help="Expected 12-digit account ID (default: SENTINEL_NHI_PROJECT_ID)")
     parser.add_argument("--data-dir", type=Path, default=None,
@@ -363,9 +418,20 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         config = SchedulerConfig(
-            profile=args.profile, region=args.region, project_id=args.project_id,
+            profile=args.profile, region=args.region, regions=args.regions,
+            assume_role_arn=args.assume_role_arn, project_id=args.project_id,
             data_dir=args.data_dir, interval_minutes=args.interval_minutes,
             activity_hours=args.activity_hours, activity_limit=args.activity_limit)
+    except ValueError as exc:
+        parser.exit(2, f"Scheduler configuration invalid: {exc}\n")
+    try:
+        # Fail fast at startup (not mid-cycle) when no expected account
+        # is named: the scheduler must never scan an unnamed account.
+        # This check lives here, not in compose interpolation, so an
+        # app-only `compose up` stays zero-config on every compose
+        # implementation (podman-compose interpolates profiled-out
+        # services and would otherwise block the dashboard too).
+        paths.project_id(config.project_id)
     except ValueError as exc:
         parser.exit(2, f"Scheduler configuration invalid: {exc}\n")
     try:

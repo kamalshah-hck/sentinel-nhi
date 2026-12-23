@@ -24,7 +24,10 @@ SESSION_SECONDS = 8 * 3600
 IDLE_SECONDS = 30 * 60
 LAST_SEEN_WRITE_SECONDS = 60
 LOGIN_FAILURE_LIMIT = 5
-LOGIN_WINDOW_SECONDS = 300
+# SRS 5.4 (NFR-SEC): "five failed logins within 15 minutes shall
+# trigger at least a 15-minute temporary restriction."
+LOGIN_WINDOW_SECONDS = 15 * 60
+LOGIN_RESTRICTION_SECONDS = 15 * 60
 ROLES = ("Viewer", "Analyst", "Administrator")
 USERNAME = r"[a-z0-9][a-z0-9_.-]{2,39}"
 SCHEMA = """
@@ -212,19 +215,33 @@ def session_digest(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def login(db, username, password, now, ip=""):
-    """Verify credentials; lock out after 5 failures in 5 minutes.
+def _login_restricted_until(db, username, ip, now):
+    """Restriction end time, or None (SRS 5.4 alignment).
 
-    Failures are counted per (username, ip) so one attacker's failures
-    cannot lock out other users or the same user from another address.
+    Five failures whose first-to-fifth span fits the 15-minute window
+    trigger a restriction lasting 15 minutes from the fifth failure.
+    Blocked attempts are not recorded, so they cannot extend it.
+    Failures are scoped per (username, ip): the SRS does not name a
+    scope, and per-pair scoping stops one attacker locking out other
+    users or the same user from another address.
     """
-    db.execute("DELETE FROM login_attempts WHERE attempted <= ?",
-               (now - LOGIN_WINDOW_SECONDS,))
-    failures = db.execute(
-        "SELECT count(*) FROM login_attempts WHERE username=? AND ip=?",
-        (username, ip)).fetchone()[0]
-    if failures >= LOGIN_FAILURE_LIMIT:
-        return None, "Too many failed sign-in attempts. Try again in five minutes."
+    horizon = now - LOGIN_WINDOW_SECONDS - LOGIN_RESTRICTION_SECONDS
+    db.execute("DELETE FROM login_attempts WHERE attempted <= ?", (horizon,))
+    stamps = [row[0] for row in db.execute(
+        "SELECT attempted FROM login_attempts WHERE username=? AND ip=? "
+        "ORDER BY attempted", (username, ip))]
+    until = None
+    for index in range(len(stamps) - LOGIN_FAILURE_LIMIT + 1):
+        fifth = stamps[index + LOGIN_FAILURE_LIMIT - 1]
+        if fifth - stamps[index] <= LOGIN_WINDOW_SECONDS:
+            until = max(until or 0, fifth + LOGIN_RESTRICTION_SECONDS)
+    return until if until is not None and now < until else None
+
+
+def login(db, username, password, now, ip=""):
+    """Verify credentials; SRS 5.4 login restriction (see helper)."""
+    if _login_restricted_until(db, username, ip, now) is not None:
+        return None, "Too many failed sign-in attempts. Try again in 15 minutes."
     row = db.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
     stored = row["password"] if row else "00" * 16 + ":" + "00" * 64
     verified = compare_digest(stored, password_hash(password, bytes.fromhex(stored.split(":")[0])))

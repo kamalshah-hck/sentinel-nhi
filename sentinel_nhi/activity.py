@@ -28,6 +28,7 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from sentinel_nhi import paths
+from sentinel_nhi.aws_session import SessionFactory, redact_external_id
 from sentinel_nhi.discovery import SNAPSHOT
 from sentinel_nhi.drift_evidence import event_target
 
@@ -446,9 +447,10 @@ def import_log(path, inventory, db):
     return ingest(db, records, inventory, origin="file_replay", source=f"{path.name}#{digest}")
 
 
-def aws_session(profile, inventory):
+def aws_session(profile, inventory, assume_role_arn=None, session_factory=None):
     region, project = inventory["region"], inventory["project_id"]
-    session = boto3.Session(profile_name=paths.profile(profile), region_name=region)
+    factory = session_factory or SessionFactory(profile, assume_role_arn)
+    session = factory(region)
     config = Config(retries={"mode": "standard", "total_max_attempts": 3}, connect_timeout=5, read_timeout=15)
     if session.client("sts", config=config).get_caller_identity()["Account"] != project:
         raise ValueError("AWS sign-in and saved inventory belong to different projects.")
@@ -549,9 +551,9 @@ def history_coverage_declaration(hours, limit, records_seen, event_name, end):
             "reason": reason, "scope": "cloudtrail_event_history_management_events"}
 
 
-def import_history(profile, hours, limit, inventory, db, event_name=None):
+def import_history(profile, hours, limit, inventory, db, event_name=None, assume_role_arn=None):
     region = inventory["region"]
-    session, config = aws_session(profile, inventory)
+    session, config = aws_session(profile, inventory, assume_role_arn=assume_role_arn)
 
     end = datetime.now(timezone.utc)
     trail = session.client("cloudtrail", config=config)
@@ -598,11 +600,13 @@ def main():
     file_import.add_argument("file", type=Path)
     history = commands.add_parser("import-history")
     history.add_argument("--profile", default=None, help="AWS profile, or none for ambient credentials (default: SENTINEL_NHI_PROFILE or sentinel-nhi)")
+    history.add_argument("--assume-role-arn", default=None, help="Cross-account read-only audit role to assume first; External ID only from SENTINEL_NHI_EXTERNAL_ID env")
     history.add_argument("--event-name")
     history.add_argument("--hours", type=int, default=24, choices=range(1, 169), metavar="1-168")
     history.add_argument("--limit", type=int, default=50, choices=range(1, 201), metavar="1-200")
     s3_import = commands.add_parser("import-s3")
     s3_import.add_argument("--profile", default=None, help="AWS profile, or none for ambient credentials (default: SENTINEL_NHI_PROFILE or sentinel-nhi)")
+    s3_import.add_argument("--assume-role-arn", default=None, help="Cross-account read-only audit role to assume first; External ID only from SENTINEL_NHI_EXTERNAL_ID env")
     s3_import.add_argument("--bucket", required=True)
     s3_import.add_argument("--prefix", required=True)
     s3_import.add_argument("--limit", type=int, default=20, choices=range(1, 201), metavar="1-200")
@@ -629,7 +633,7 @@ def main():
             if args.command == "import-file":
                 result = import_log(args.file, inventory, args.db)
             elif args.command == "import-s3":
-                session, config = aws_session(args.profile, inventory)
+                session, config = aws_session(args.profile, inventory, assume_role_arn=args.assume_role_arn)
                 result = import_s3(session.client("s3", config=config), args.bucket, args.prefix,
                                    args.limit, inventory, args.db)
             elif args.command == "declare-coverage":
@@ -640,9 +644,9 @@ def main():
                     window_start=args.start, window_end=args.end, status="complete",
                     reason=args.reason.strip(), scope=args.scope)
             else:
-                result = import_history(args.profile, args.hours, args.limit, inventory, args.db, args.event_name)
+                result = import_history(args.profile, args.hours, args.limit, inventory, args.db, args.event_name, assume_role_arn=args.assume_role_arn)
     except (OSError, BotoCoreError, ClientError, sqlite3.Error, ValueError, KeyError) as exc:
-        parser.exit(1, f"Activity collection failed: {exc}\n")
+        parser.exit(1, f"Activity collection failed: {redact_external_id(str(exc))}\n")
     print(json.dumps(result, indent=2))
     return 2 if result.get("failures") else 0
 

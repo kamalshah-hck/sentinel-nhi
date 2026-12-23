@@ -37,6 +37,7 @@ from sentinel_nhi.workload_bindings import (collect_ec2, collect_ecs, collect_in
                                             overall_status, source_status)
 
 from sentinel_nhi import paths as _paths
+from sentinel_nhi.aws_session import SessionFactory, redact_external_id, validate_role_arn
 
 SNAPSHOT = _paths.data_dir() / "inventory.json"
 SERVICES = {"lambda.amazonaws.com": "T1", "ecs-tasks.amazonaws.com": "T2", "ec2.amazonaws.com": "T3"}
@@ -520,7 +521,8 @@ def _resolve_regions(region, regions):
     return names, region or names[0], len(names) > 1
 
 
-def scan(profile=None, region=None, expected_project=None, *, activity_path=None, regions=None):
+def scan(profile=None, region=None, expected_project=None, *, activity_path=None, regions=None,
+         assume_role_arn=None, session_factory=None):
     """Collect a snapshot for one Region (default) or several.
 
     ``regions`` accepts a comma-separated string or an iterable of
@@ -533,18 +535,19 @@ def scan(profile=None, region=None, expected_project=None, *, activity_path=None
     unavailable/partial in its coverage without aborting the others.
     """
     region_list, primary, multi_region = _resolve_regions(region, regions)
-    profile = _paths.profile(profile)
+    assume_role_arn = validate_role_arn(assume_role_arn)
     expected_project = _paths.project_id(expected_project)
     started = datetime.now(timezone.utc).isoformat()
-    session = boto3.Session(profile_name=profile, region_name=primary)
     config = Config(retries={"mode": "standard", "total_max_attempts": 3}, connect_timeout=5, read_timeout=20)
+    factory = session_factory or SessionFactory(profile, assume_role_arn, config=config)
+    session = factory(primary)
     caller = session.client("sts", config=config).get_caller_identity()
     if caller["Account"] != expected_project:
         raise ValueError("AWS profile points to a different project; inventory was not collected")
     if not multi_region:
         result = _scan_single(session, config, caller, primary, expected_project)
     else:
-        result = _scan_multi(session, config, caller, profile, region_list, primary, expected_project)
+        result = _scan_multi(session, config, caller, factory, region_list, primary, expected_project)
     snapshot = {"schema_version": 1, "project_id": caller["Account"], "region": primary,
                 "started_at": started, "synthetic": False,
                 "data_origin": "live_scan", **result}
@@ -589,7 +592,7 @@ def _scan_single(session, config, caller, region, expected_project):
     return result
 
 
-def _scan_multi(primary_session, config, caller, profile, region_list, primary, expected_project):
+def _scan_multi(primary_session, config, caller, factory, region_list, primary, expected_project):
     iam = primary_session.client("iam", config=config)
     collector = _Collector(iam)
     global_state = _collect_global(collector, iam, caller["Account"], collect_key_use=True,
@@ -600,8 +603,7 @@ def _scan_multi(primary_session, config, caller, profile, region_list, primary, 
     for name in region_list:
         regional_started = False
         try:
-            session = primary_session if name == primary else boto3.Session(
-                profile_name=profile, region_name=name)
+            session = primary_session if name == primary else factory(name)
             clients = {key: session.client(service, config=config) for key, service in (
                 ("lambda", "lambda"), ("ecs", "ecs"), ("ec2", "ec2"), ("events", "events"),
                 ("scheduler", "scheduler"), ("autoscaling", "autoscaling"))}
@@ -681,12 +683,17 @@ def main(argv=None):
                                    "collected once globally and regional bindings are merged by ARN")
     parser.add_argument("--project-id", default=None,
                         help="Expected 12-digit account ID (default: SENTINEL_NHI_PROJECT_ID)")
+    parser.add_argument("--assume-role-arn", default=None,
+                        help="Cross-account read-only audit role to assume first; "
+                             "External ID comes only from SENTINEL_NHI_EXTERNAL_ID "
+                             "(env, never printed or stored)")
     parser.add_argument("--output", type=Path, default=SNAPSHOT)
     parser.add_argument("--activity", type=Path)
     args = parser.parse_args(argv)
     try:
         result = scan(profile=args.profile, region=args.region, regions=args.regions,
-                      expected_project=args.project_id, activity_path=args.activity)
+                      expected_project=args.project_id, activity_path=args.activity,
+                      assume_role_arn=args.assume_role_arn)
         save_inventory(args.output, result)
         print(json.dumps({"identities": len(result["identities"]), "status": result["collection_status"],
                           "region": result["region"],
@@ -694,7 +701,7 @@ def main(argv=None):
                           "errors": result["errors"], "snapshot": str(args.output)}, indent=2))
         return 0 if result["collection_status"] == "complete" else 2
     except (OSError, sqlite3.Error, BotoCoreError, ClientError, ValueError) as exc:
-        print(f"Discovery failed: {exc}")
+        print(f"Discovery failed: {redact_external_id(str(exc))}")
         return 1
 
 

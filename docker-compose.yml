@@ -18,10 +18,11 @@
 # scheduler's single-instance flock makes a second scheduler safe
 # (it exits 3), but run only one.
 #
-# Honest status: the image was built and /health-smoke-tested
-# 2026-12-23 via buildah on the development VM (no Docker there);
-# this compose file itself has not been run under Docker/compose.
-# Build + smoke-test on the deployment host — see README.
+# Honest status: `compose build` verified 2026-12-23 via
+# podman-compose and the built image serves /health (buildah chroot
+# run); `compose up`/port-publish could not run in that VM
+# (netns/keyring forbidden). Docker not yet run — smoke-test on
+# the deployment host. See README.
 
 x-sentinel: &sentinel
   build:
@@ -74,10 +75,11 @@ services:
     profiles: ["live"]
     environment:
       <<: *sentinel-env
-      # Required, no default: the scheduler must never scan an
-      # account the operator did not name explicitly. Compose fails
-      # fast if this is unset when the live profile is enabled.
-      SENTINEL_NHI_PROJECT_ID: ${SENTINEL_NHI_PROJECT_ID:?Set SENTINEL_NHI_PROJECT_ID to the expected 12-digit AWS account ID}
+      # Required for the scheduler, enforced by the scheduler itself
+      # at startup (exit 2, no scan) rather than by compose
+      # interpolation: podman-compose interpolates profiled-out
+      # services, so a :? here would also block app-only demo runs.
+      SENTINEL_NHI_PROJECT_ID: ${SENTINEL_NHI_PROJECT_ID:-}
     command:
       - python
       - -m
