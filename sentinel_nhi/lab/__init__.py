@@ -35,6 +35,8 @@ LAB_MODULES = {
     "check_schedule_lab": (True, "Temporary disabled EventBridge rule; creates/deletes."),
     "check_eventbridge_rules_lab": (True, "Temporary DISABLED EventBridge rule+target role-binding fixtures; creates/deletes."),
     "check_ecs_service_lab": (True, "Temporary ECS service (desiredCount=0) task-role binding fixture; creates/deletes."),
+    "check_ec2_instance_lab": (True, "Temporary running EC2 instance + instance-profile association fixture; creates/deletes, billable minutes."),
+    "check_ecs_running_task_lab": (True, "Temporary running Fargate task (desiredCount=1) task-role binding fixture; creates/deletes, billable minutes."),
     "check_cross_account_lab": (True, "Second audit stack: External ID gate + assume-role scheduler cycle; creates/deletes stack."),
     "check_shared_lambda_role": (True, "Shared-role Lambda fixtures; creates/invokes/deletes."),
     "verify_lab_events": (False, "Read CloudTrail history for compute-lab evidence."),

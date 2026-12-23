@@ -20,7 +20,7 @@ not remediate or change monitored permissions.
 > original ≈71% estimate; twelve requirements remain capped at 0.75
 > because their acceptance gates are unmet, and the anomaly module
 > is experimental); the stable demonstration scope is ≈30% (a
-> selected subset, not the total). Local test suite: 305/305 pytest
+> selected subset, not the total). Local test suite: 379/379 pytest
 > (no AWS calls). Findings carry a triage workflow (status, owner,
 > due date, severity-based SLA with overdue tracking) surfaced in the
 > UI, API and report bundle; the dashboard API is rate-limited with
@@ -50,19 +50,19 @@ not remediate or change monitored permissions.
 > flow was verified same-account (wrong External ID denied, correct
 > one assumed, discovery under the read-only role complete). Live
 > scope is one lab account, and this is not a production or
-> auto-remediation claim. Still open, plainly: no scheduler host is
+> auto-remediation claim. Still open, plainly: scheduler-host Terraform IaC exists (`deploy/scheduler-host/`, validate-only, not applied) but no scheduler host is
 > deployed running the ≤15-minute cycle continuously, the Docker
 > image below is compose-built via podman-compose on the dev VM
 > (`compose up` itself blocked there; not yet under Docker on a
 > deployment host), webhook alert delivery
 > is locally tested but not yet verified against a live receiver,
 > and participant usability testing is owed (accessibility so far
-> is a code-side pass). M7 risk
+> is a code-side pass plus automated DOM checks (`scripts/a11y_dom_checks.py`, 0 violations on 8 pages; screen-reader/participant testing not done)). M7 risk
 > bands are presented bounds-first because point bands can flip near
 > thresholds under weight sensitivity (FR-20: br-09-v2 missed its
 > target at 25% worst scenario; br-09-v3 measures 0% on the original
 > cohort and 12.5% on a wider 64-profile cohort — see Scope exclusions);
-> M8 anomaly detection is experimental. Synthetic demo data is always
+> M8 anomaly detection is experimental (expanded seeded eval 2026-12-23: union P/R/FPR 0.822/0.805/0.0203 at shipped threshold, per-technique targets unmet). EC2 instance-association and ECS running-task harnesses are fake-tested, live runs pending (billable fixtures, ~cents). Backup/restore drill passes 18/18 on synthetic data (`scripts/backup_restore_drill.py`). Synthetic demo data is always
 > labelled `synthetic_demo` and is never live evidence.
 
 ## Quickstart (synthetic demo, zero AWS)

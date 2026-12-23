@@ -11,7 +11,7 @@
       <label for="administration-webhook">HTTPS webhook<input id="administration-webhook" name="webhook" type="url" maxlength="1500"></label>
       <label class="check" for="administration-activity_enabled"><input id="administration-activity_enabled" name="activity_enabled" type="checkbox">Use saved CloudTrail evidence</label>
       <label class="check" for="administration-experimental_enabled"><input id="administration-experimental_enabled" name="experimental_enabled" type="checkbox">Show experimental analysis</label>
-      <label for="administration-reason">Reason<input id="administration-reason" name="reason" maxlength="500" required></label><button class="primary">Save settings</button>
+      <label for="administration-reason">Reason<input id="administration-reason" name="reason" maxlength="500" required></label><button class="primary" type="submit">Save settings</button>
     </form><p class="small-note"><a href="/admin/audit.csv">Download audit log CSV (masked: account IDs ****last4, secrets redacted)</a></p><pre id="admin-audit" aria-live="polite">Loading audit…</pre>
   </details>
   <details><summary>Dashboard users</summary>
@@ -21,7 +21,7 @@
       <label for="administration-password">New password (required for new user)<input id="administration-password" type="password" name="password" autocomplete="new-password" maxlength="128"></label>
       <label class="check" for="administration-viewer"><input id="administration-viewer" type="checkbox" name="Viewer">Viewer</label><label class="check" for="administration-analyst"><input id="administration-analyst" type="checkbox" name="Analyst">Analyst</label>
       <label class="check" for="administration-administrator"><input id="administration-administrator" type="checkbox" name="Administrator">Administrator</label>
-      <label class="check" for="administration-enabled"><input id="administration-enabled" type="checkbox" name="enabled" checked>Enabled</label><button class="primary">Save user</button>
+      <label class="check" for="administration-enabled"><input id="administration-enabled" type="checkbox" name="enabled" checked>Enabled</label><button class="primary" type="submit">Save user</button>
     </form>
   </details>
   <p id="admin-message" class="small-note" role="status"></p>

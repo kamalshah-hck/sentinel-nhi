@@ -1,0 +1,25 @@
+[Unit]
+Description=Sentinel-NHI scheduled refresh (read-only discovery, activity import, drift check)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sentinel
+Group=sentinel
+WorkingDirectory=/opt/sentinel-nhi
+EnvironmentFile=/etc/sentinel-nhi/scheduler.env
+ExecStart=/opt/sentinel-nhi/run-scheduler.sh
+Restart=on-failure
+RestartSec=30
+# The scheduler handles SIGTERM gracefully: it finishes the current
+# cycle, writes scheduler-status.json, then exits.
+TimeoutStopSec=300
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/sentinel-nhi
+
+[Install]
+WantedBy=multi-user.target

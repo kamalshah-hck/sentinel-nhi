@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Sentinel-NHI scheduler host bootstrap (Amazon Linux 2023).
+# Installs the app from the pinned git ref and the systemd unit, but
+# deliberately does NOT enable/start the scheduler: the env file
+# still holds placeholders. Fill it in via SSM, then enable the unit
+# (see deploy/scheduler-host/README.md). No secrets in this script.
+set -euo pipefail
+exec > >(tee -a /var/log/sentinel-nhi-bootstrap.log) 2>&1
+echo "sentinel-nhi bootstrap starting $(date -u +%FT%TZ)"
+
+REPO_URL="${repo_url}"
+REPO_REF="${repo_ref}"
+APP_DIR=/opt/sentinel-nhi
+DATA_DIR=/var/lib/sentinel-nhi/data
+
+# SSM agent ships with AL2023; make sure it is running for operator
+# access (there is no SSH and no inbound security-group rule).
+systemctl enable --now amazon-ssm-agent || true
+
+dnf install -y git
+# The app needs Python 3.10+; AL2023's default python3 may be older,
+# so prefer the versioned packages when the repo offers them.
+PYTHON_BIN=""
+for pkg in python3.12 python3.11; do
+  if dnf install -y "$pkg" "$pkg-pip"; then
+    PYTHON_BIN="/usr/bin/$pkg"
+    break
+  fi
+done
+if [[ -z "$PYTHON_BIN" ]]; then
+  dnf install -y python3 python3-pip
+  PYTHON_BIN=/usr/bin/python3
+fi
+"$PYTHON_BIN" -c 'import sys; assert sys.version_info >= (3, 10), sys.version'
+
+id -u sentinel >/dev/null 2>&1 || useradd --system --home-dir /var/lib/sentinel-nhi --shell /sbin/nologin sentinel
+mkdir -p "$DATA_DIR" /etc/sentinel-nhi
+
+if [[ -d "$APP_DIR/.git" ]]; then
+  git -C "$APP_DIR" fetch --tags origin
+else
+  git clone "$REPO_URL" "$APP_DIR"
+fi
+# Pinned ref only (commit SHA or release tag), detached checkout.
+git -C "$APP_DIR" checkout --detach "$REPO_REF"
+
+"$PYTHON_BIN" -m venv "$APP_DIR/.venv"
+"$APP_DIR/.venv/bin/python" -m pip install --upgrade pip
+"$APP_DIR/.venv/bin/python" -m pip install -r "$APP_DIR/requirements.txt"
+
+cat > /etc/sentinel-nhi/scheduler.env <<'SENTINEL_ENV_EOF'
+${env_file}
+SENTINEL_ENV_EOF
+chmod 0600 /etc/sentinel-nhi/scheduler.env
+chown root:root /etc/sentinel-nhi/scheduler.env
+
+cat > "$APP_DIR/run-scheduler.sh" <<'SENTINEL_RUN_EOF'
+${run_script}
+SENTINEL_RUN_EOF
+chmod 0755 "$APP_DIR/run-scheduler.sh"
+
+cat > /etc/systemd/system/sentinel-nhi-scheduler.service <<'SENTINEL_UNIT_EOF'
+${service_unit}
+SENTINEL_UNIT_EOF
+
+chown -R sentinel:sentinel "$APP_DIR" /var/lib/sentinel-nhi
+systemctl daemon-reload
+# Not enabled yet: placeholders in scheduler.env must be replaced
+# first, otherwise the scheduler would crash-loop on the
+# expected-account gate. Operator runs, via SSM:
+#   sudoedit /etc/sentinel-nhi/scheduler.env
+#   sudo systemctl enable --now sentinel-nhi-scheduler
+echo "sentinel-nhi bootstrap complete; fill /etc/sentinel-nhi/scheduler.env via SSM, then enable sentinel-nhi-scheduler"

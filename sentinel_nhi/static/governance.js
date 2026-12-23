@@ -134,6 +134,7 @@ function makeInput(form, label, name, maxlength, placeholder = "", required = tr
 
 function submitButton(form, label) {
   const control = text("button", label, "primary");
+  control.type = "submit";
   form.append(control);
   return control;
 }

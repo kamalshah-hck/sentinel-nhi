@@ -43,12 +43,12 @@ caption{text-align:left;font-weight:650;font-size:13px;color:var(--muted);paddin
   <form id="sign-in-form" class="work-form">
     <label for="sign-in-username">Username<input id="sign-in-username" name="username" autocomplete="username" maxlength="40" required></label>
     <label for="sign-in-password">Password<input id="sign-in-password" name="password" type="password" autocomplete="current-password" maxlength="128" required></label>
-    <button class="primary">Sign in</button>
+    <button class="primary" type="submit">Sign in</button>
   </form><p id="session-message" class="notice hidden" role="alert"></p>
 </section>
 <div id="workspace" class="hidden">
   <div class="workspace-header">
-    <div class="account-controls"><span id="session-account" role="status"></span> <button id="sign-out" class="secondary">Sign out</button></div>
+    <div class="account-controls"><span id="session-account" role="status"></span> <button id="sign-out" class="secondary" type="button">Sign out</button></div>
   </div>
   <nav class="workspace-nav" aria-label="Workspace pages">@@PAGE_NAVIGATION@@</nav>
   <div data-workspace-page="@@PAGE_KEY@@">@@PAGE_CONTENT@@</div>

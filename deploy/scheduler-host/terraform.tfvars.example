@@ -1,0 +1,18 @@
+# Copy to terraform.tfvars (git-ignored) and fill in. No secrets and
+# no account IDs belong here: the expected account ID, audit role
+# ARN for the scheduler, and External ID go in the host env file.
+aws_region = "ap-southeast-2"
+vpc_id     = "vpc-REPLACE_ME"
+subnet_id  = "subnet-REPLACE_ME"
+
+# Pinned commit SHA (recommended) or release tag -- never a branch.
+repo_ref = "REPLACE_WITH_PINNED_COMMIT_SHA"
+
+# Only if the subnet has no NAT gateway / VPC endpoints for egress:
+# associate_public_ip_address = true
+
+# Cross-account scans only (same ARN also goes in the host env file):
+# assume_role_arn = "arn:aws:iam::REPLACE_WITH_ACCOUNT_ID:role/SentinelNHI-Audit-ReadOnly"
+
+# Same-account scans only: read-only policy for the instance role.
+# extra_policy_arns = ["arn:aws:iam::REPLACE_WITH_ACCOUNT_ID:policy/REPLACE_WITH_READ_ONLY_POLICY"]
