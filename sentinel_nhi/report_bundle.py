@@ -302,9 +302,13 @@ def _honesty_notes(origin, snapshot, scan, identity_counts, findings_store_prese
         notes.append(
             "Risk bands are bounds-first (possible bands and lower/upper "
             "bounds in inventory.csv) because point bands flip near "
-            "thresholds under ±20% weight sensitivity; the FR-20 "
-            "point-band stability target (≤10% changing band) is "
-            "currently missed (25% worst scenario) and reported as such.")
+            "thresholds under ±20% weight sensitivity. FR-20 history: "
+            "br-09-v2 missed the point-band stability target (≤10% "
+            "changing band; 25% worst scenario on the original cohort); "
+            "br-09-v3 (predeclared reweighting, thresholds unchanged) "
+            "measures 0% worst scenario on that cohort, while a wider "
+            "64-profile cohort measures 12.5% worst scenario — both "
+            "numbers are reported in the README.")
     if not findings_store_present:
         notes.append("No findings store (baseline-monitor.sqlite3) existed "
                      "in the data directory, so findings.csv/report.pdf "
@@ -586,9 +590,13 @@ def _honesty_limits(origin, origin_basis, snapshot, scan, identity_counts):
         "recomputed 2026-12-22); the stable demonstration scope is ~30%, a "
         "selected subset, not the total. It is not a production or "
         "auto-remediation claim.",
-        "FR-20 miss disclosed: the point-band risk stability target "
-        "(at most 10% of profiles changing band under +/-20% weight sensitivity) "
-        "is currently missed (25% worst scenario), so risk is presented "
+        "FR-20 history disclosed: under br-09-v2 the point-band risk "
+        "stability target (at most 10% of profiles changing band under "
+        "+/-20% weight sensitivity) was missed (25% worst scenario on the "
+        "original cohort). br-09-v3 reweights toward exploitable factors "
+        "under a predeclared protocol (thresholds unchanged) and measures "
+        "0% worst scenario on that cohort; a wider 64-profile cohort "
+        "measures 12.5% worst scenario. Risk is still presented "
         "bounds-first (possible bands and lower/upper bounds).",
         "Provisional orphans are not confirmed orphans: a definitive Orphan "
         "requires complete recorded activity coverage union-covering the "

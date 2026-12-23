@@ -270,8 +270,9 @@ def test_executive_summary_is_first_pages(seeded, tmp_path):
     assert "[ ] Review the 2 Critical/High" in executive
     assert "SYNTHETIC DEMO DATA" in executive
     assert "synthetic_demo" in executive
-    assert "FR-20 miss disclosed" in executive
-    assert "25% worst scenario" in executive
+    assert "FR-20 history disclosed" in executive
+    assert "25% worst scenario" in executive  # historical br-09-v2 miss stays disclosed
+    assert "12.5% worst scenario" in executive  # v3 wider-cohort number disclosed too
     assert "Provisional orphans are not confirmed orphans" in executive
     assert "SCPs/RCPs and session policies" in executive
     assert "~83%" in executive and "~30%" in executive

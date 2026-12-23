@@ -112,7 +112,8 @@ def presentation_diagnostics(fixtures, complete, measured):
         profiles[name] = {**base, "display_changes": changes}
     return {
         "basis": "Display band is confident only when the \u00b120% sensitivity range stays in one band; "
-                 "otherwise Uncertain with possible bands. Thresholds and weights unchanged.",
+                 "otherwise Uncertain with possible bands. Band thresholds unchanged "
+                 "from br-09-v2; weights are the br-09-v3 predeclared reweighting.",
         "ranked_count": len(complete),
         "confident_at_base_weights": sum(row["confident"] for row in profiles.values()),
         "uncertain_at_base_weights": sum(not row["confident"] for row in profiles.values()),

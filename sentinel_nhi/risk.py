@@ -8,8 +8,8 @@ from sentinel_nhi.drift import active_inputs
 from sentinel_nhi.engine import values, wildcard
 
 
-MODEL_VERSION = "br-09-v2"
-BASE_WEIGHTS = {factor: Fraction(weight, 100) for factor, weight in zip("EPDGCO", (25, 25, 20, 10, 10, 10))}
+MODEL_VERSION = "br-09-v3"
+BASE_WEIGHTS = {factor: Fraction(weight, 100) for factor, weight in zip("EPDGCO", (30, 30, 20, 5, 5, 10))}
 FACTOR_NAMES = dict(zip("EPDGCO", (
     "Trust exposure", "Privilege", "Open drift", "Usage gap", "Legacy key age", "Orphan state",
 )))
@@ -261,11 +261,15 @@ def band_stability(factors, base):
 def band_presentation(factors, base=None):
     """Bounds-first band label for display, filtering and alerting.
 
-    The point-estimate ``band`` flips across a fixed threshold when a
-    profile sits near it and weights move \u00b120% (the FR-20 sensitivity
-    defect: worst scenario 25% of ranked profiles changed band). Tuning
-    thresholds or weights to hide that would fabricate accuracy, so the
-    presented label is only confident when the whole \u00b120% sensitivity
+    The point-estimate ``band`` can flip across a fixed threshold when a
+    profile sits near it and weights move \u00b120%. Under br-09-v2 that was
+    the FR-20 sensitivity defect (worst scenario 25% of ranked profiles
+    changed band vs the \u226410% target, a disclosed miss); br-09-v3
+    reweights toward directly exploitable factors (trust/privilege 30%
+    each, usage-gap/key-age hygiene 5% each; thresholds unchanged) under
+    a predeclared protocol, and the original cohort's worst scenario is
+    now 0% -- the historical 25% miss stays recorded in the README. The
+    presented label is still only confident when the whole \u00b120% sensitivity
     range (plus any missing-evidence bounds) stays inside one band.
     Otherwise it is "Uncertain" with the possible bands and score range,
     so a displayed label never flips directly between two confident

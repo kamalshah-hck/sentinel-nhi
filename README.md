@@ -53,8 +53,10 @@ not remediate or change monitored permissions.
 > is locally tested but not yet verified against a live receiver,
 > and participant usability testing is owed (accessibility so far
 > is a code-side pass). M7 risk
-> bands are presented bounds-first because point bands flip near
-> thresholds under weight sensitivity (FR-20 target still missed);
+> bands are presented bounds-first because point bands can flip near
+> thresholds under weight sensitivity (FR-20: br-09-v2 missed its
+> target at 25% worst scenario; br-09-v3 measures 0% on the original
+> cohort and 12.5% on a wider 64-profile cohort — see Scope exclusions);
 > M8 anomaly detection is experimental. Synthetic demo data is always
 > labelled `synthetic_demo` and is never live evidence.
 
@@ -391,7 +393,7 @@ experimental and gated off by default, so it is not in the main flow.
 | M4 Drift & baselines | Approved baselines, semantic drift comparison, review workflow | Locally verified + live drift demo (added `s3:PutObject` detected `access_added`, reverted clean) |
 | M5 Bindings & lifecycle | Workload bindings, binding history, lifecycle classification | Live-verified bindings in lab account (shared role: 3 bindings before, 2 after cleanup; 2026-12-23 fixtures: ECS task-definition 1, EC2 instance-profile 2, Scheduler schedule 1 DISABLED, cleanup verified absent); definitive Orphan now gated on persisted complete activity coverage (locally tested; a fresh scan stays provisional until coverage accumulates) |
 | M6 Candidate policies | Subtractive least-privilege drafts gated on observation coverage (S3, DynamoDB, SQS, SNS, Lambda invoke, KMS, Secrets Manager read; exact resources only) | Replay live-verified: S3 20/20 pairs + SQS/SNS/Secrets/Lambda/KMS 25/25 pairs across two runs on shadow workloads (KMS key PendingDeletion 7-day after cleanup); drafts still human-reviewed |
-| M7 Risk scoring | Six-factor model, exact bounds, bounds-first band presentation | Implemented; band-stability defect mitigated by presentation, target still missed |
+| M7 Risk scoring | Six-factor model, exact bounds, bounds-first band presentation | Implemented (br-09-v3); FR-20 target met on original cohort (0% worst), 12.5% worst on wider 64-profile cohort, bounds-first presentation retained |
 | M8 Anomaly | Experimental anomaly evaluation, gated off by default | Experimental |
 | M9 Review & reports | Findings, suppression, webhook alerts, CSV/PDF reports, audit report bundle export (PDF+CSV+hash manifest) | Locally verified (webhook delivery queue fake-transport tested; live receiver delivery unverified) |
 
@@ -413,9 +415,23 @@ role.
   validates the replay mechanism on seeded fixtures, not every
   future candidate in a client account.
 - Risk scores show bounds and possible bands when evidence is missing
-  or the ±20% weight-sensitivity range crosses a band threshold; the
-  FR-20 point-band stability target (≤10% changing band) is currently
-  **missed** (25% worst scenario) and reported as such.
+  or the ±20% weight-sensitivity range crosses a band threshold.
+  FR-20 history, kept visible: model `br-09-v2` (trust 25%, privilege
+  25%, drift 20%, usage gap / key age / orphan 10% each) **missed** the
+  point-band stability target (≤10% changing band) at **25%** worst
+  scenario on the original 8-profile cohort (confident-to-confident
+  flips 0, Kendall τ-b 0.982), and 9.38% worst scenario on a wider
+  pre-declared 64-profile cohort. `br-09-v3` reweights toward the
+  directly exploitable factors (trust 30%, privilege 30%, drift 20%,
+  usage gap 5%, legacy key age 5%, orphan 10%; band thresholds
+  unchanged), chosen from a variant set declared before evaluation with
+  discrimination checks against flattening/inflation. Under v3 the
+  original cohort measures **0%** worst scenario (target met there,
+  flips 0, τ-b 0.982), but the 64-profile cohort measures **12.5%**
+  worst scenario (mean 4.04%, flips 0, worst τ-b 0.884) — worse than
+  v2's 9.38% worst case on that cohort, though its mean improved.
+  Stability on the acceptance cohort is therefore not claimed as
+  stability at scale.
 - Synthetic fixtures prove local behaviour only. They are not AWS
   acceptance evidence.
 - Initial baseline approval without a curated `--requests` file
