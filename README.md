@@ -801,9 +801,9 @@ suite is `tests/`.
 ## Attribution
 
 Final-year project, Department of Cybersecurity, COMSATS University
-Islamabad. University paper: Sayyed Kamal Shah and Hassan Shakoor,
+Islamabad. University paper: Sayyed Kamal Shah,
 supervised by Sara Ali. Kamal is the project's sole stakeholder and
-builder; Hassan contributed to the report.
+builder.
 
 ## Audit service
 
